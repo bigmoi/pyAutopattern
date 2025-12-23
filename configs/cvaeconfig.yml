@@ -1,0 +1,54 @@
+configname: cvaeconfig
+seed_everything: 3407
+model:
+  target: models.CvaeModel.CVAEModel
+  params:
+    model_config:
+      # --- 训练参数 ---
+      lr: 1.0e-4
+      kl_weight: 1e-6   # 初始 KL 散度权重 (Warmup 起点)
+      kl_Annealing: 1.004  # KL 散度权重的增加倍率
+      kl_max: 1    # KL 散度权重的最大值
+      kl_warmup_epoch: 30 # KL 散度权重增加的轮数
+      # --- 图像与通道参数 ---
+      resolution: 128       # 输入图片分辨率 [H, W]
+      in_channels: 1        # 输入图片通道数 (灰度图为 1)
+      out_ch: 1             # 输出图片通道数 (灰度图为 1)
+      ch : 32
+      # --- VAE 结构参数 ---
+      embed_dim: 32     # 潜在空间通道数 (z_channels)
+      ch_mult: [1, 2, 2, 4]    # 下采样倍率。128 -> 64 -> 32->16 (特征图大小为 32x32)
+      
+      # --- MLP 与 条件嵌入参数  ---
+      hidden_size: 64     # MLP 隐藏层大小，同时也是 Label 和 LPE 嵌入后的维度
+      num_types: 14      # 类别总数 
+      LPE_dim: 8          # LPE (位置编码/参数嵌入) 的原始输入向量维度
+      struct_hop_k: 3     # 结构条件编码器的 hop_k 表示前k层邻接矩阵
+
+
+dataset:
+  num_workers: 8
+  batch_size: 64
+  dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset
+    params:
+      datasetpath: datas/garment_graph_dataset_plus.pt
+      
+trainer:
+  max_epochs: 300
+  accelerator: "gpu"
+  devices: 1
+  precision: 16-mixed
+  log_every_n_steps: 10
+  gradient_clip_val: 1.0                # ⭐
+#callbacks:
+
+
+
+logger:
+  target: pytorch_lightning.loggers.tensorboard.TensorBoardLogger
+  params:
+    save_dir: logs/vaelog
+    name: panel_vae_logs
+
+

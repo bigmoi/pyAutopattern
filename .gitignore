@@ -1,0 +1,69 @@
+## Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+## C extensions
+*.pyd
+*.so
+
+## Packaging / build artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+*.egg
+MANIFEST
+
+## Virtual environments
+.venv/
+venv/
+env/
+ENV/
+.python-version
+
+## Testing / coverage
+.pytest_cache/
+.tox/
+.nox/
+.coverage*
+coverage.xml
+htmlcov/
+
+## Jupyter
+.ipynb_checkpoints/
+
+## Logs
+*.log
+result/
+logs/
+## Editors / IDE
+.vscode/
+.idea/
+*.code-workspace
+
+## OS-specific
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+## Project data & artifacts (adjust if you need to track data)
+data/
+datas/
+dataset/
+experience/
+
+## Model weights and exports
+model/**/*.pt
+model/**/*.pth
+model/**/*.onnx
+model/**/*.ckpt
+checkpoints/
+outputs/
+runs/
+
+## Tool caches
+tools/__pycache__/
+
+## Debug scripts and outputs
+debug_*
