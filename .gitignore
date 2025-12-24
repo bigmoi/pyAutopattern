@@ -22,7 +22,7 @@ htmlcov/
 
 ## Logs
 *.log
-result/
+results/
 logs/
 ## Editors / IDE
 .vscode/
@@ -35,9 +35,7 @@ Thumbs.db
 Desktop.ini
 
 ## Project data & artifacts (adjust if you need to track data)
-data/
 datas/
-dataset/
 experience/
 
 ## Model weights and exports

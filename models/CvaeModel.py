@@ -154,6 +154,7 @@ class StructCondEncoder(nn.Module):
 
         # counts 做 log1p 处理 将数据中的极端值压缩一下
         type_counts = torch.log1p(type_counts)
+
         lab_emb=self.label_embedder(lable, False)  # (B, hidden_size)
         lpe_emb = self.LPE_embedder(LPE)  # (B, hidden_size)
         a = self.enc_a(deg_self_hop)
@@ -165,7 +166,7 @@ class StructCondEncoder(nn.Module):
         else:
             d = torch.zeros_like(a)
 
-        out = self.fuser(torch.cat([ lab_emb,lpe_emb,a, b, c, d], dim=1))
+        out = self.fuser(torch.cat([lab_emb,lpe_emb,a, b, c, d], dim=1))
         return out
 
 class CVAEModel(pl.LightningModule):
@@ -309,9 +310,16 @@ class CVAEModel(pl.LightningModule):
             labelid = batch["labelid"]
             lpe = batch["LPE"]
             condi_struct=batch["cond_struct"]
+<<<<<<< HEAD
             # 2. 执行生成测试 (Generation)
             # 这一步很重要，验证模型是否学会了根据条件凭空生成
             gen_x = self.generate(labelid, lpe,condi_struct)
+=======
+            
+            # 2. 执行生成测试 (Generation)
+            # 这一步很重要，验证模型是否学会了根据条件凭空生成
+            gen_x = self.generate(labelid, lpe, condi_struct)
+>>>>>>> 84755e61435cd417ab333c537abe3343ede84485
             # 3. 准备绘图
             num_save = min(4, x.size(0)) # 保存前4张
             save_dir = os.path.join(self.logger.save_dir, "train_visualizations")
@@ -576,7 +584,11 @@ class CVAEModel(pl.LightningModule):
     def on_test_batch_end(self, outputs, batch, batch_idx, dataloader_idx=0):
         # outputs 是 test_step 返回的字典
          
+<<<<<<< HEAD
         test_recon_x = self.filter_generateV2(batch["labelid"], batch["LPE"], batch["cond_struct"])
+=======
+        test_recon_x = self.generate(batch["labelid"], batch["LPE"], batch["cond_struct"])
+>>>>>>> 84755e61435cd417ab333c537abe3343ede84485
         x = batch["image"]
         
         # 仅保存每个 batch 的第一张图片，避免保存太多
