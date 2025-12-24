@@ -22,7 +22,7 @@ htmlcov/
 
 ## Logs
 *.log
-results/
+result/
 logs/
 ## Editors / IDE
 .vscode/
@@ -52,3 +52,4 @@ tools/__pycache__/
 
 ## Debug scripts and outputs
 debug_*
+data/garment_graph_dataset_plus.pt
