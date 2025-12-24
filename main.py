@@ -80,14 +80,14 @@ def main (args=None):
 
     print("Loaded config:")
     print(OmegaConf.to_yaml(cfg))
-    if args.training==True:
+    if args.training=='True':
         if args.ckptpath:
             print(f"Loading model from checkpoint: {args.ckptpath}")
             trainer.fit(model, datamodule=dataset,ckpt_path=args.ckptpath)
         else:
             print("start training.")
             trainer.fit(model, datamodule=dataset)
-    elif args.training==False:
+    elif args.training=='False':
         if args.ckptpath is None:
             raise ValueError("Testing mode requires --ckptpath to be specified.")
         print(f"Testing model from checkpoint: {args.ckptpath}")
@@ -119,8 +119,8 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--training",
-        default=False,
-        type=bool,
+        default='False',
+        type=str,
         help="Set to True for training mode, False for testing mode."
     )
     args = parser.parse_args()

@@ -9,6 +9,8 @@ import os
 import matplotlib
 matplotlib.use("Agg")
 
+import numpy as np
+from scipy.ndimage import label as cc_label
 class DiagonalGaussianDistribution(object):
     def __init__(self, parameters, deterministic=False):
         self.parameters = parameters
@@ -276,20 +278,28 @@ class CVAEModel(pl.LightningModule):
         lpe = batch["LPE"]  # (B, LPE_dim)
         condistruct=batch["cond_struct"]  #(B, struct_dim)  
         recon_x, posterior, prior = self.forward(x,textlable,lpe,condistruct)
+
         # 计算重建损失和KL散度损失
+
         recon_loss = F.l1_loss(recon_x, x, reduction='sum') / x.size(0)
         kl_loss = torch.mean(posterior.kl(other=prior))
 
-        current_weight = self.mc.kl_max
         if self.current_epoch < self.mc.kl_warmup_epoch:
             current_weight = self.mc.kl_max * (self.current_epoch/ self.mc.kl_warmup_epoch)
         else:
             current_weight = self.mc.kl_max
+        if self.current_epoch<75:
+            genloss=0
+        else:
+            genx=self.generate(textlable, lpe,condistruct)
+            genloss= F.l1_loss( genx,x, reduction='sum') / x.size(0)
 
-        loss = recon_loss + current_weight * kl_loss
+
+        loss = recon_loss + current_weight * kl_loss +0.2*genloss
         self.log('train/loss', loss, on_step=True, on_epoch=True, prog_bar=True, logger=True)
         self.log('train/recon_loss', recon_loss, on_step=True, on_epoch=True, prog_bar=False, logger=True)
         self.log('train/True_kl_loss', current_weight * kl_loss, on_step=True, on_epoch=True, prog_bar=False, logger=True)
+        self.log('train/gen_loss',genloss, on_step=True, on_epoch=True, prog_bar=False, logger=True)
         return {"loss": loss, "batch": batch, "recon_x": recon_x}
     def on_train_batch_end(self, outputs,batch, batch_idx) :
         if int(self.global_step) % 2000 == 0:
@@ -298,10 +308,10 @@ class CVAEModel(pl.LightningModule):
             x = batch["image"]
             labelid = batch["labelid"]
             lpe = batch["LPE"]
-            
+            condi_struct=batch["cond_struct"]
             # 2. 执行生成测试 (Generation)
             # 这一步很重要，验证模型是否学会了根据条件凭空生成
-            gen_x = self.generate(labelid, lpe)
+            gen_x = self.generate(labelid, lpe,condi_struct)
             # 3. 准备绘图
             num_save = min(4, x.size(0)) # 保存前4张
             save_dir = os.path.join(self.logger.save_dir, "train_visualizations")
@@ -359,25 +369,214 @@ class CVAEModel(pl.LightningModule):
             self.train()
         return gen
     
+
+    @torch.no_grad()
+    def filter_generate(self, labelid, lpe, condi_struct, tau=0.7, n=64,
+                        w_kl=1.0, w_cycle=1.0,):
+        """
+        n次采样生成 -> 评分 -> 每个batch元素选最优
+
+        评分由二部分组成（越小越好）：
+        1) KL(q(z|x_hat,c) || p(z|c))         [w_kl]
+        2) cycle: ||mu_q(x_hat,c) - z||^2     [w_cycle]
+
+        """
+
+        self.eval()
+
+        # 条件向量
+        y = self.condiemb(labelid, lpe, condi_struct)  # (B, hidden)
+        prior = self.make_prior(y)                     # DiagonalGaussianDistribution
+
+        B = y.size(0)
+
+        # 保存最优
+        best_score = torch.full((B,), float("inf"), device=y.device)
+        best_gen = None
+
+        for _ in range(n):
+            # 采样 z ~ p(z|c)
+            eps = torch.randn_like(prior.mean)
+            z = prior.mean + tau * prior.std * eps    # (B, z_dim)
+
+            x_prob = self.decode(z, y)                 # (B,1,H,W) or logits
+
+
+            # 回编码得到 q(z|x_hat,c)
+            post_hat = self.encode(x_prob, y)
+
+            # 1) 每样本 KL（注意：DiagonalGaussianDistribution.kl 返回 (B,)）
+            kl = post_hat.kl(other=prior)             # (B,)
+
+            # 2) cycle consistency：mu_q(x_hat,c) 应接近采样的 z
+            cycle = F.mse_loss(post_hat.mean, z, reduction="none").sum(dim=1)  # (B,)
+            score = w_kl * kl + w_cycle * cycle            # (B,)
+            # 更新每个batch元素的最优样本
+            better = score < best_score
+            best_score = torch.where(better, score, best_score)
+            if best_gen is None:
+                best_gen = x_prob
+            else:
+                best_gen = torch.where(better.view(B,1,1,1), x_prob, best_gen)
+
+        return best_gen
+    
+    def cc_stats(self,mask: np.ndarray, connectivity: int = 2):
+        """
+        mask: (H,W) bool/0-1
+        connectivity: 1=4连通, 2=8连通
+        returns: num_cc, largest_ratio
+        """
+        struct = np.ones((3,3), dtype=np.int32) if connectivity == 2 else np.array([[0,1,0],[1,1,1],[0,1,0]], dtype=np.int32)
+        lab, num = cc_label(mask.astype(np.uint8), structure=struct)
+        if num == 0:
+            return 0, 0.0
+        counts = np.bincount(lab.reshape(-1))
+        counts[0] = 0
+        total = counts.sum()
+        largest = counts.max()
+        return int(num), float(largest / (total + 1e-8))
+    
+    @torch.no_grad()
+    def filter_generateV2(
+        self,
+        labelid, lpe, condi_struct,
+        tau=0.9,
+        n=64,                    # 外层：生成候选的次数（建议先 16~64）
+        max_regen=20,            # 内层：每个候选中，每个样本最多重生成次数
+        thr=0.5,                 # mask 阈值
+        max_cc=1,                # 允许的连通域数量（1=强制单连通域）
+        min_largest_ratio=0.9,  # 最大连通域占比阈值（允许小碎片）
+        connectivity=2,          # 8连通
+        w_kl=0.1,
+        w_cycle=0.5,
+        is_logits=False,         # 你说输出是 (B,1,128,128) 概率图就 False；若是 logits 则 True
+    ):
+        """
+        完整流程：
+        外层重复 n 次：
+            - 内层对 batch 中每个样本：反复采 z -> decode -> 连通域检测
+            直到合格或达到 max_regen（没合格就用最不碎的兜底）
+            - 得到该轮候选的 x_final 和 z_final
+            - 计算 score = w_kl*KL + w_cycle*cycle（逐样本）
+            - 与历史 best_score 比较，逐样本更新 best_gen
+        返回：best_gen (B,1,128,128)
+        """
+
+        self.eval()
+
+        # ---- 1) 条件 & 先验 ----
+        y = self.condiemb(labelid, lpe, condi_struct)  # (B, hidden)
+        prior = self.make_prior(y)                      # prior.mean/std: (B, z_dim)
+
+        B = y.size(0)
+        device = y.device
+        z_dim = prior.mean.size(1)
+
+        # ---- 2) best 缓存（逐样本）----
+        best_score = torch.full((B,), float("inf"), device=device)
+        best_gen = torch.zeros((B, 1, 128, 128), device=device)  # 你固定是 128x128
+
+        # ---- 3) 外层：n 次候选 ----
+        for _ in range(n):
+
+            # 该轮候选最终输出（逐样本）
+            x_final = torch.zeros((B, 1, 128, 128), device=device)
+            z_final = torch.zeros((B, z_dim), device=device)
+            ok = torch.zeros(B, dtype=torch.bool, device=device)
+            regen_count = torch.zeros(B, dtype=torch.long, device=device)
+
+            # 兜底：记录“最不碎”的那个（largest_ratio 最大）
+            best_ratio_fb = torch.full((B,), -1.0, device=device)
+            x_fb = torch.zeros((B, 1, 128, 128), device=device)
+            z_fb = torch.zeros((B, z_dim), device=device)
+
+            # ---- 4) 内层：只对未通过样本进行重生成 ----
+            while True:
+                active = (~ok) & (regen_count < max_regen)
+                if not active.any():
+                    break
+
+                idx = torch.where(active)[0]           # 需要生成的样本索引
+                bsz = idx.numel()
+
+                # 4.1 采样 z ~ p(z|c)（仅对 idx）
+                eps = torch.randn((bsz, z_dim), device=device)
+                z = prior.mean[idx] + tau * prior.std[idx] * eps     # (bsz, z_dim)
+
+                # 4.2 decode -> mask
+                x_hat = self.decode(z, y[idx])         # (bsz,1,128,128)
+                x_prob = torch.sigmoid(x_hat) if is_logits else x_hat
+
+                # 4.3 连通域统计（逐样本）
+                x_np = x_prob.detach().cpu().numpy()   # (bsz,1,128,128)
+                ok_local = np.zeros((bsz,), dtype=np.bool_)
+                ratio_local = np.zeros((bsz,), dtype=np.float32)
+
+                for j in range(bsz):
+                    mask2d = (x_np[j, 0] > thr)        # (128,128) bool 实现将灰度二值化
+                    cc, lr = self.cc_stats(mask2d, connectivity=connectivity)  # (num_cc, largest_ratio)
+                    ratio_local[j] = lr
+                    ok_local[j] = (cc <= max_cc) and (lr >= min_largest_ratio)
+
+                ok_local_t = torch.from_numpy(ok_local).to(device=device)
+                ratio_local_t = torch.from_numpy(ratio_local).to(device=device)
+
+                # 4.4 更新兜底（largest_ratio 最大者）
+                better_fb = ratio_local_t > best_ratio_fb[idx]
+                if better_fb.any():
+                    take = idx[better_fb]
+                    best_ratio_fb[take] = ratio_local_t[better_fb]
+                    x_fb[take] = x_prob[better_fb]
+                    z_fb[take] = z[better_fb]
+
+                # 4.5 对通过者写入最终
+                if ok_local_t.any():
+                    good = idx[ok_local_t]
+                    x_final[good] = x_prob[ok_local_t]
+                    z_final[good] = z[ok_local_t]
+                    ok[good] = True
+
+                # 4.6 计数
+                regen_count[idx] += 1
+
+            # ---- 5) 内层结束：没通过的样本用兜底填充 ----
+            if (~ok).any():
+                bad = torch.where(~ok)[0]
+                x_final[bad] = x_fb[bad]
+                z_final[bad] = z_fb[bad]
+
+            # ---- 6) 评分：KL + cycle（逐样本）----
+            post_hat = self.encode(x_final, y)          # q(z|x_hat,c)
+
+            kl = post_hat.kl(other=prior)               # (B,)
+            cycle = F.mse_loss(post_hat.mean, z_final, reduction="none").sum(dim=1)  # (B,)
+
+            score = w_kl * kl + w_cycle * cycle         # (B,)
+
+            # ---- 7) 逐样本更新 best ----
+            better = score < best_score                 # (B,)
+            best_score = torch.where(better, score, best_score)
+            best_gen = torch.where(better.view(B,1,1,1), x_final, best_gen)
+
+        return best_gen
     def test_step(self, batch, batch_idx):
         x = batch["image"]  # (B, 1, 128, 128)
         textlable = batch["labelid"]  # (B,)   
         lpe = batch["LPE"]  # (B, LPE_dim)
-        recon_x, posterior, prior = self.forward(x,textlable,lpe)
+        condi_struct=batch["cond_struct"]
+        recon_x, posterior, prior = self.forward(x,textlable,lpe,condi_struct)
         # 计算重建损失和KL散度损失
         recon_loss = F.l1_loss(recon_x, x, reduction='sum') / x.size(0)
         kl_loss = torch.mean(posterior.kl(other=prior))
 
         self.kl_weight= self.kl_weight*self.mc.kl_Annealing if self.kl_weight<self.mc.kl_max else self.mc.kl_max # KL权重逐渐增加到0.1
         loss = recon_loss + self.kl_weight * kl_loss
-
-
-
         return loss
     def on_test_batch_end(self, outputs, batch, batch_idx, dataloader_idx=0):
         # outputs 是 test_step 返回的字典
          
-        test_recon_x = self.generate(batch["labelid"], batch["LPE"])
+        test_recon_x = self.filter_generateV2(batch["labelid"], batch["LPE"], batch["cond_struct"])
         x = batch["image"]
         
         # 仅保存每个 batch 的第一张图片，避免保存太多
@@ -400,10 +599,10 @@ class CVAEModel(pl.LightningModule):
             plt.title(f"Original{i}lable:{batch['labelid'][i].item()}")
             plt.axis('off')
             
-            # 重建图片
+            # 生产图片
             plt.subplot(2, num_save, num_save + i + 1)
             plt.imshow(recon_np[i, 0], cmap='gray')
-            plt.title(f"Recon {i}")
+            plt.title(f"gen {i}")
             plt.axis('off')
             
         save_path = os.path.join(save_dir, f"batch_{batch_idx}.png")

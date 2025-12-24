@@ -1,19 +1,6 @@
 ## Python caches
 __pycache__/
-*.py[cod]
-*$py.class
 
-## C extensions
-*.pyd
-*.so
-
-## Packaging / build artifacts
-build/
-dist/
-*.egg-info/
-.eggs/
-*.egg
-MANIFEST
 
 ## Virtual environments
 .venv/
