@@ -241,7 +241,7 @@ class CVAEModel(pl.LightningModule):
         # x: (B, 1, 128, 128)
         feat_map = self.encoder(x)  # (B, C_f, H_f, W_f)
         feat_flat = torch.flatten(feat_map, start_dim=1)
-        inp = torch.cat([feat_flat, y], dim=1)
+        inp = torch.cat([feat_flat, y], dim=1) 
         param = self.fc_encode(inp)
         posterior = DiagonalGaussianDistribution(param)
         return posterior
@@ -310,16 +310,9 @@ class CVAEModel(pl.LightningModule):
             labelid = batch["labelid"]
             lpe = batch["LPE"]
             condi_struct=batch["cond_struct"]
-<<<<<<< HEAD
             # 2. 执行生成测试 (Generation)
             # 这一步很重要，验证模型是否学会了根据条件凭空生成
             gen_x = self.generate(labelid, lpe,condi_struct)
-=======
-            
-            # 2. 执行生成测试 (Generation)
-            # 这一步很重要，验证模型是否学会了根据条件凭空生成
-            gen_x = self.generate(labelid, lpe, condi_struct)
->>>>>>> 84755e61435cd417ab333c537abe3343ede84485
             # 3. 准备绘图
             num_save = min(4, x.size(0)) # 保存前4张
             save_dir = os.path.join(self.logger.save_dir, "train_visualizations")
@@ -584,16 +577,12 @@ class CVAEModel(pl.LightningModule):
     def on_test_batch_end(self, outputs, batch, batch_idx, dataloader_idx=0):
         # outputs 是 test_step 返回的字典
          
-<<<<<<< HEAD
         test_recon_x = self.filter_generateV2(batch["labelid"], batch["LPE"], batch["cond_struct"])
-=======
-        test_recon_x = self.generate(batch["labelid"], batch["LPE"], batch["cond_struct"])
->>>>>>> 84755e61435cd417ab333c537abe3343ede84485
         x = batch["image"]
         
         # 仅保存每个 batch 的第一张图片，避免保存太多
         # 或者你可以保存整个 batch，这里演示保存前 4 张对比
-        num_save = min(6, x.size(0))
+        num_save = min(1, x.size(0))
         
         # 创建保存目录
         save_dir = os.path.join(self.logger.save_dir, "test_visualizations")
@@ -603,16 +592,16 @@ class CVAEModel(pl.LightningModule):
         x_np = x.detach().cpu().numpy()
         recon_np = test_recon_x.detach().cpu().numpy()
         
-        plt.figure(figsize=(10, 5))
+        plt.figure(figsize=(5, 5))
         for i in range(num_save):
             # 原始图片
-            plt.subplot(2, num_save, i + 1)
+            plt.subplot(1, num_save, i + 1)
             plt.imshow(x_np[i, 0], cmap='gray')
             plt.title(f"Original{i}lable:{batch['labelid'][i].item()}")
             plt.axis('off')
             
             # 生产图片
-            plt.subplot(2, num_save, num_save + i + 1)
+            plt.subplot(1, num_save, num_save + i + 1)
             plt.imshow(recon_np[i, 0], cmap='gray')
             plt.title(f"gen {i}")
             plt.axis('off')
@@ -620,6 +609,7 @@ class CVAEModel(pl.LightningModule):
         save_path = os.path.join(save_dir, f"batch_{batch_idx}.png")
         plt.tight_layout()
         plt.savefig(save_path)
+        # plt.imsave(save_path,recon_np[0,0], cmap='gray') #原样保存128*128
         plt.close() # 关闭图像释放内存
         return super().on_test_batch_end(outputs, batch, batch_idx, dataloader_idx)
     def configure_optimizers(self):
