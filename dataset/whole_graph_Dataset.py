@@ -59,12 +59,13 @@ class WholeGraphDataset(Dataset):
             "labelid": data.y.to(torch.long),
             "LPE": data.LPE.to(torch.float32),
             "cond_struct": data.cond_struct.to(torch.float32),
-        }
-
+                }
+        scales = torch.tensor(data.get('scales'), dtype=torch.float32)
         return {
             "features" : data.x,     # PyG Data（整图）
             "edges":data.edge_index,
             "cond": cond,      # 整图对应条件（通常按节点组织）
-            "size": data.sizes.to(torch.float32) if hasattr(data, "size") else None,  # <--- [修改] 添加尺寸信息
+            "scales": scales,  
             "graph_idx": idx,
+            "filename": data.get('file_name', f'graph_{idx}')
         }

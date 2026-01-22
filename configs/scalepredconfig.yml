@@ -1,0 +1,50 @@
+configname: scalpredconfig
+seed_everything: 3407
+
+model:
+  target: models.scale_predmodel.IntegratedScaleRegressor
+  params:
+    model_config:
+# --- 1. 核心模型架构  ---
+      hidden_size: 128  # 回归网络内部宽度，可以比 encoder 小一点
+      num_layers: 12    # 深度
+      # --- 2. 条件编码器参数 (适配你的数据) ---
+      LPE_dim: 8           # TODO: 请确认你的 LPE 向量实际维度
+      num_types: 14         # TODO: LabelID 的类别数
+      hop_k: 3       # 结构图的 Hop K
+      cond_dropout_prob: 0.3 # 条件编码器的 Dropout 概率
+      # --- 3. 训练与优化 ---
+      lr: 1.0e-3            # 从头训练的标准学习率 (AdamW)
+      
+
+dataset:
+  num_workers: 2
+  batch_size: 128
+  dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize.pt
+  test_dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset 
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_test.pt
+      
+trainer:
+  max_epochs: 100
+  accelerator: "gpu"
+  devices: 1
+  precision: 16-mixed
+  log_every_n_steps: 20
+  gradient_clip_val: 1.0                # ⭐
+  accumulate_grad_batches: 4
+#callbacks:
+
+
+
+logger:
+  target: pytorch_lightning.loggers.tensorboard.TensorBoardLogger
+  params:
+    save_dir: logs/scale_pred_logs
+    name: sp_logs
+
+

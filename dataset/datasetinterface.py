@@ -23,12 +23,14 @@ class DInterface(pl.LightningDataModule):
                  num_workers=8,
                  batch_size=32,
                  dataset_config : dict ={},# dataset 配置字典，例如 dict(target="dataset.SequencePanelGarmentDataset", params={...})
+                 test_dataset_config : dict = None,# 可选，测试集配置字典
                  ):
         super().__init__()
         self.num_workers = num_workers
         # self.dataset = dataset
         self.dataset_config = dataset_config
         self.batch_size = batch_size
+        self.test_dataset_config = test_dataset_config
         if dataset_config:    
             self.load_dataset_by_config()
         else:
@@ -42,10 +44,11 @@ class DInterface(pl.LightningDataModule):
         # Assign train/val datasets for use in dataloaders
         if stage == 'fit' or stage is None:
             self.trainset = self.data_module
-            
+        
+
         # Assign test dataset for use in dataloader(s)
         if stage == 'test' or stage is None:
-            self.testset = self.data_module
+            self.testset = self.test_data_module
 
 
     def train_dataloader(self):
@@ -63,5 +66,9 @@ class DInterface(pl.LightningDataModule):
 
     def load_dataset_by_config(self):
         self.data_module=instantiate_from_config(self.dataset_config)
+        if self.test_dataset_config is not None:
+            self.test_data_module=instantiate_from_config(self.test_dataset_config)
+        else:
+            self.test_data_module=self.data_module
     
  

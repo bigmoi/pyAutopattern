@@ -10,6 +10,7 @@ model:
       kl_Annealing: 1.004  # KL 散度权重的增加倍率
       kl_max: 1    # KL 散度权重的最大值
       kl_warmup_epoch: 30 # KL 散度权重增加的轮数
+      cond_dropout_prob: 0.1   # 条件嵌入时的 dropout 概率 提高泛化能力
       # --- 图像与通道参数 ---
       resolution: 128       # 输入图片分辨率 [H, W]
       in_channels: 1        # 输入图片通道数 (灰度图为 1)
@@ -21,7 +22,7 @@ model:
       
       # --- MLP 与 条件嵌入参数  ---
       hidden_size: 128     # MLP 隐藏层大小，同时也是 Label 和 LPE 嵌入后的维度
-      num_types: 14      # 类别总数 
+      num_types: 14      # 类别总数  
       LPE_dim: 8          # LPE (位置编码/参数嵌入) 的原始输入向量维度
       struct_hop_k: 3     # 结构条件编码器的 hop_k 表示前k层邻接矩阵
 
@@ -32,10 +33,14 @@ dataset:
   dataset_config:
     target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset
     params:
-      datasetpath: datas/garment_graph_dataset_plus.pt
+      datasetpath: datas/garment_graph_dataset__scalesize.pt
+  test_dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset 
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_test.pt
       
 trainer:
-  max_epochs: 800
+  max_epochs: 200
   accelerator: "gpu"
   devices: 1
   precision: 16-mixed

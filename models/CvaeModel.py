@@ -62,44 +62,46 @@ class DiagonalGaussianDistribution(object):
         return self.mean
 
 
-
 class LabelEmbedder(torch.nn.Module):
-    """
-    Embeds class labels into vector representations. Also handles label dropout for classifier-free guidance.
-    """
     def __init__(self, num_classes, hidden_size, dropout_prob):
         super().__init__()
-        use_cfg_embedding = dropout_prob > 0
-        self.embedding_table = torch.nn.Embedding(num_classes + use_cfg_embedding, hidden_size)
+        # CFG 需要一个额外的 embedding 用于表示 "unconditional" (null) 状态
+        # 通常索引设为 num_classes
+        self.use_cfg_embedding = dropout_prob > 0
+        self.embedding_table = torch.nn.Embedding(num_classes + 1, hidden_size)
         self.num_classes = num_classes
         self.dropout_prob = dropout_prob
 
-    def token_drop(self, labels, force_drop_ids=None):
+    def forward(self, labels, train, force_drop_mask=None):
         """
-        Drops labels to enable classifier-free guidance.
+        force_drop_mask: BoolTensor, True 表示该样本需要被丢弃
         """
-        if force_drop_ids is None:
+        use_dropout = self.dropout_prob > 0
+        
+        # 决定哪些样本需要丢弃 (变为 unconditional)
+        if force_drop_mask is not None:
+            drop_ids = force_drop_mask
+        elif train and use_dropout:
+            # 内部随机生成 mask
             drop_ids = torch.rand(labels.shape[0], device=labels.device) < self.dropout_prob
         else:
-            drop_ids = force_drop_ids == 1
-        labels = torch.where(drop_ids, self.num_classes, labels)
-        return labels
+            drop_ids = torch.zeros(labels.shape[0], device=labels.device, dtype=torch.bool)
 
-    def forward(self, labels, train, force_drop_ids=None):
-        use_dropout = self.dropout_prob > 0
-        if (train and use_dropout) or (force_drop_ids is not None):
-            labels = self.token_drop(labels, force_drop_ids)
+        # 将需要丢弃的 label 索引替换为 num_classes (即 null token)
+        # 注意：这里假设 null token 的索引是 self.num_classes
+        labels = torch.where(drop_ids, torch.tensor(self.num_classes, device=labels.device), labels)
+        
         embeddings = self.embedding_table(labels)
         return embeddings
-    
 
 class StructCondEncoder(nn.Module):
-    def __init__(self,LPE_dim: int, num_types: int, hop_k: int, hidden: int):
+    def __init__(self,LPE_dim: int, num_types: int, hop_k: int, hidden: int,dropout_prob: float = 0.1):
         super().__init__()
         self.num_types = num_types
         self.hop_k = hop_k
+        self.dropout_prob = dropout_prob  # [新增] 接收 dropout 概率
         #orangenal condition embedder
-        self.label_embedder = LabelEmbedder(num_types+1, hidden, 0.0)
+        self.label_embedder = LabelEmbedder(num_types, hidden, dropout_prob)
         self.LPE_embedder= torch.nn.Sequential(
             torch.nn.Linear(LPE_dim, hidden),
             torch.nn.ReLU(),
@@ -138,10 +140,23 @@ class StructCondEncoder(nn.Module):
             nn.Linear(hidden, hidden),
         )
 
-    def forward(self, lable,LPE,cond_struct: torch.Tensor, use_graph=True):
+    def forward(self, lable,LPE,cond_struct: torch.Tensor, use_graph=True, train_mode=True):
         """
         cond_struct: (N, 1+1+K+4*num_types)  #61 维结构
         """
+        # 1. 生成全局丢弃掩码 (Joint Dropout Mask)
+        # 如果处于训练模式且设置了概率，则随机生成；否则不丢弃
+        if train_mode and self.dropout_prob > 0:
+            # 生成 shape 为 [Batch_size] 的布尔掩码
+            # True 代表丢弃 (Unconditional), False 代表保留 (Conditional)
+            drop_mask = torch.rand(lable.shape[0], device=lable.device) < self.dropout_prob
+        else:
+            drop_mask = torch.zeros(lable.shape[0], device=lable.device, dtype=torch.bool)
+
+        # 2. 处理 Label Embedding (将 drop_mask 传进去)
+        # 被丢弃的 label 会变成可学习的 Null Embedding
+        lab_emb = self.label_embedder(lable, train_mode, force_drop_mask=drop_mask)
+        # 3. 处理结构条件
         n = self.num_types
         K = self.hop_k
         # slices
@@ -155,7 +170,7 @@ class StructCondEncoder(nn.Module):
         # counts 做 log1p 处理 将数据中的极端值压缩一下
         type_counts = torch.log1p(type_counts)
 
-        lab_emb=self.label_embedder(lable, False)  # (B, hidden_size)
+        # lab_emb=self.label_embedder(lable, False)  # (B, hidden_size)
         lpe_emb = self.LPE_embedder(LPE)  # (B, hidden_size)
         a = self.enc_a(deg_self_hop)
         b = self.enc_b(nei_hist)
@@ -165,6 +180,19 @@ class StructCondEncoder(nn.Module):
             d = self.enc_d(torch.cat([type_mask, type_counts], dim=1))
         else:
             d = torch.zeros_like(a)
+
+        # 4. [核心] 对结构特征应用 Mask
+        # 将 drop_mask 扩展维度以便广播: [B] -> [B, 1]
+        # keep_mask: True 的地方保留 (1), False 的地方置零 (0)
+        keep_mask = (~drop_mask).unsqueeze(1).type_as(lpe_emb)
+
+        # 如果对应的样本被 drop 了，这里所有的结构特征都被置为 0
+        # 这样模型就被迫只看 LabelEmbedder 的 Null Token，或者是纯粹的先验
+        lpe_emb = lpe_emb * keep_mask
+        a = a * keep_mask
+        b = b * keep_mask
+        c = c * keep_mask
+        d = d * keep_mask
 
         out = self.fuser(torch.cat([lab_emb,lpe_emb,a, b, c, d], dim=1))
         return out
@@ -201,6 +229,7 @@ class CVAEModel(pl.LightningModule):
         flat_feat_dim = self.feat_c * self.feat_h * self.feat_w
         hidden_size = model_config["hidden_size"]
 
+        dropout_prob = model_config.get("cond_dropout_prob", 0.1)
         # MLP for Prior (学习先验网络)
         # 输入：条件 y (cond_dim)
         # 输出：先验分布的参数 (2 * embed_dim) -> mean, logvar
@@ -228,10 +257,11 @@ class CVAEModel(pl.LightningModule):
             LPE_dim=model_config["LPE_dim"],
             num_types=model_config["num_types"], 
             hop_k=model_config["struct_hop_k"],
-            hidden=model_config["hidden_size"]
+            hidden=model_config["hidden_size"],
+            dropout_prob=dropout_prob  # <--- 传入 dropout 概率
         )
 
-         # [新增] 计算先验分布
+         # 计算先验分布
     def make_prior(self, y):
         param = self.fc_prior(y)
         prior = DiagonalGaussianDistribution(param)
@@ -264,9 +294,9 @@ class CVAEModel(pl.LightningModule):
         return dec
 
     def forward(self, x: torch.Tensor,textlable,lpe,condi_struct):
-        y=self.condiemb(textlable,lpe,condi_struct)  # (B, hidden_size)
+        y=self.condiemb(textlable,lpe,condi_struct,train_mode=self.training)  # (B, hidden_size)
         posterior = self.encode(x,y)
-        # [修改] 计算学习到的先验分布 P(z|y)
+        # 计算学习到的先验分布 P(z|y)
         prior = self.make_prior(y)
         z = posterior.sample()
         recon_x = self.decode(z,y)
@@ -370,7 +400,6 @@ class CVAEModel(pl.LightningModule):
             self.train()
         return gen
     
-
     @torch.no_grad()
     def filter_generate(self, labelid, lpe, condi_struct, tau=0.7, n=64,
                         w_kl=1.0, w_cycle=1.0,):
@@ -451,7 +480,7 @@ class CVAEModel(pl.LightningModule):
         connectivity=2,          # 8连通
         w_kl=0.1,
         w_cycle=0.5,
-        is_logits=False,         # 你说输出是 (B,1,128,128) 概率图就 False；若是 logits 则 True
+        is_logits=False,         # 输出是 (B,1,128,128) 概率图就 False；若是 logits 则 True
     ):
         """
         完整流程：
@@ -476,8 +505,8 @@ class CVAEModel(pl.LightningModule):
 
         # ---- 2) best 缓存（逐样本）----
         best_score = torch.full((B,), float("inf"), device=device)
-        best_gen = torch.zeros((B, 1, 128, 128), device=device)  # 你固定是 128x128
-
+        best_gen = torch.zeros((B, 1, 128, 128), device=device)  # 固定是 128x128
+        best_z = torch.zeros((B, z_dim), device=device)
         # ---- 3) 外层：n 次候选 ----
         for _ in range(n):
 
@@ -501,10 +530,10 @@ class CVAEModel(pl.LightningModule):
                 idx = torch.where(active)[0]           # 需要生成的样本索引
                 bsz = idx.numel()
 
-                # 4.1 采样 z ~ p(z|c)（仅对 idx）
+                # # 4.1 采样 z ~ p(z|c)（仅对 idx）
                 eps = torch.randn((bsz, z_dim), device=device)
-                z = prior.mean[idx] + tau * prior.std[idx] * eps     # (bsz, z_dim)
-
+                z = prior.mean[idx] + tau * prior.std[idx] * eps     # (bsz, z_dim),实现可控的多样性的重参数化采样
+                # z=prior.mode()[idx]  #直接用均值 不太行
                 # 4.2 decode -> mask
                 x_hat = self.decode(z, y[idx])         # (bsz,1,128,128)
                 x_prob = torch.sigmoid(x_hat) if is_logits else x_hat
@@ -559,8 +588,8 @@ class CVAEModel(pl.LightningModule):
             better = score < best_score                 # (B,)
             best_score = torch.where(better, score, best_score)
             best_gen = torch.where(better.view(B,1,1,1), x_final, best_gen)
-
-        return best_gen
+            best_z = torch.where(better.view(B, 1), z_final, best_z)
+        return best_gen, best_z
     def test_step(self, batch, batch_idx):
         x = batch["image"]  # (B, 1, 128, 128)
         textlable = batch["labelid"]  # (B,)   
@@ -577,12 +606,12 @@ class CVAEModel(pl.LightningModule):
     def on_test_batch_end(self, outputs, batch, batch_idx, dataloader_idx=0):
         # outputs 是 test_step 返回的字典
          
-        test_recon_x = self.filter_generateV2(batch["labelid"], batch["LPE"], batch["cond_struct"])
+        test_gen_x,_ = self.filter_generateV2(batch["labelid"], batch["LPE"], batch["cond_struct"])
         x = batch["image"]
         
         # 仅保存每个 batch 的第一张图片，避免保存太多
-        # 或者你可以保存整个 batch，这里演示保存前 4 张对比
-        num_save = min(1, x.size(0))
+        # 这里保存前 4 张对比
+        num_save = min(4, x.size(0))
         
         # 创建保存目录
         save_dir = os.path.join(self.logger.save_dir, "test_visualizations")
@@ -590,19 +619,19 @@ class CVAEModel(pl.LightningModule):
         
         # 转换为 CPU numpy
         x_np = x.detach().cpu().numpy()
-        recon_np = test_recon_x.detach().cpu().numpy()
+        gen_np = test_gen_x.detach().cpu().numpy()
         
         plt.figure(figsize=(5, 5))
         for i in range(num_save):
             # 原始图片
-            plt.subplot(1, num_save, i + 1)
+            plt.subplot(2, num_save, i + 1)
             plt.imshow(x_np[i, 0], cmap='gray')
-            plt.title(f"Original{i}lable:{batch['labelid'][i].item()}")
+            plt.title(f"Orig{i}lab:{batch['labelid'][i].item()}")
             plt.axis('off')
             
             # 生产图片
-            plt.subplot(1, num_save, num_save + i + 1)
-            plt.imshow(recon_np[i, 0], cmap='gray')
+            plt.subplot(2, num_save, num_save + i + 1)
+            plt.imshow(gen_np[i, 0], cmap='gray')
             plt.title(f"gen {i}")
             plt.axis('off')
             

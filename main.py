@@ -1,3 +1,6 @@
+import os
+os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+
 from omegaconf import OmegaConf
 import argparse
 from utils.utils import instantiate_from_config
@@ -5,7 +8,7 @@ import os
 import datetime
 from pytorch_lightning.loggers import TensorBoardLogger
 import pytorch_lightning as pl
-from pytorch_lightning.callbacks import ModelCheckpoint, EarlyStopping
+from pytorch_lightning.callbacks import ModelCheckpoint, EarlyStopping, StochasticWeightAveraging
 from dataset.datasetinterface import DInterface
 
 
@@ -58,6 +61,7 @@ def main (args=None):
         filename=f'{cfg.get("configname", "run")}-{{epoch:02d}}-{{train/loss:.4f}}',
         save_top_k=3,
         mode='min',
+        auto_insert_metric_name=False  # 关闭自动插入指标名称
     )
     last_ckpt_callback = ModelCheckpoint(
         monitor=None,             # 关键：设置为 None 表示不按指标排序，而是按时间顺序
@@ -73,9 +77,10 @@ def main (args=None):
         devices=cfg.trainer.get("devices", 1),
         precision=cfg.trainer.get("precision", 32),
         log_every_n_steps=cfg.trainer.get("log_every_n_steps", 10),
-        # gradient_clip_val=cfg.trainer.get("gradient_clip_val", 1.0),                # 梯度裁剪  防止梯度爆炸 ⭐
-        # gradient_clip_algorithm=cfg.trainer.get("gradient_clip_algorithm", "norm"), 
-        callbacks=[checkpoint_callback, last_ckpt_callback]        # 
+        gradient_clip_val=cfg.trainer.get("gradient_clip_val", 1.0),                # 梯度裁剪  防止梯度爆炸 ⭐
+        gradient_clip_algorithm=cfg.trainer.get("gradient_clip_algorithm", "norm"), 
+        callbacks=[checkpoint_callback, last_ckpt_callback, 
+                   StochasticWeightAveraging(swa_lrs=1e-3, swa_epoch_start=0.8)]        # 临时添加 SWA ⭐
     )
 
     print("Loaded config:")
@@ -88,7 +93,7 @@ def main (args=None):
             print("start training.")
             trainer.fit(model, datamodule=dataset)
     elif args.training=='False':
-        if args.ckptpath is None:
+        if args.ckptpath is None and not cfg.get("configname") == "combinemodelconfig":
             raise ValueError("Testing mode requires --ckptpath to be specified.")
         print(f"Testing model from checkpoint: {args.ckptpath}")
         trainer.test(model, datamodule=dataset,ckpt_path=args.ckptpath)

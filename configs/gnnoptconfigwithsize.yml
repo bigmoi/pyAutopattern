@@ -4,15 +4,15 @@ model:
   target: models.GnnOptModel_size.GnnOptModel
   params:
     # UPDATE THIS PATH TO YOUR TRAINED VAE CHECKPOINT
-    vae_path: "result/cvaeconfig-last-epoch=799.ckpt" 
+    vae_path: "logs/vaelog/panel_vae_logs/version_46/checkpoints/cvaeconfig-last-epoch=430.ckpt" 
     in_channels: 64     # Must match VAE embed_dim
     hidden_channels: 64
     out_channels: 64
     model_type: 'GCN'
-    lr: 1.0e-4
+    lr: 2.0e-4
     lambda_latent: 1.0
     lambda_recon: 1.0
-    lambda_size: 1.0
+    lambda_size: 5.0
     vae_config: 
        # --- 训练参数 ---
       lr: 1.0e-4
@@ -42,9 +42,13 @@ dataset:
     target: dataset.whole_graph_Dataset.WholeGraphDataset 
     params:
       datasetpath: datas/garment_graph_dataset__plus_withsize.pt
+  test_dataset_config:
+    target: dataset.whole_graph_Dataset.WholeGraphDataset 
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_test.pt
 
 trainer:
-  max_epochs: 100
+  max_epochs: 300
   accelerator: "gpu"
   devices: 1
   precision: 32

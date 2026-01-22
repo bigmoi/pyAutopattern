@@ -24,6 +24,8 @@ htmlcov/
 *.log
 result/
 logs/
+*.png
+*.json
 ## Editors / IDE
 .vscode/
 .idea/

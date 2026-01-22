@@ -1,0 +1,61 @@
+configname: diffuconfig
+seed_everything: 3407
+
+model:
+  target: models.diffusion.DiffusionModel
+  params:
+    model_config:
+# --- 1. 核心模型架构 (DiT-Small 配置) ---
+      input_size: 128       # 像素空间分辨率 (Pixel Space)
+      patch_size: 4        # 关键参数: 128/8 = 16x16 grid = 256 tokens. 这个序列长度训练还行。
+      in_channels: 1        # 二值图只需要 1 个通道 (灰度)
+      hidden_size: 384      # DiT-Small 的标准宽度，对于几何图形足够了
+      depth: 14             # Transformer 层数
+      num_heads: 6          # 注意: hidden_size (384) 必须能被 num_heads 整除
+      
+      # --- 2. 条件编码器参数 (适配你的数据) ---
+      LPE_dim: 8           # TODO: 请确认你的 LPE 向量实际维度
+      num_types: 14         # TODO: LabelID 的类别数
+      hop_k: 3       # 结构图的 Hop K
+      cond_dropout_prob: 0.2 # 条件编码器的 Dropout 概率
+      # --- 3. 训练与优化 ---
+      lr: 2.0e-4            # 从头训练的标准学习率 (AdamW)
+      
+      # --- 4. 调度器配置 --- 暂时没有使用
+      num_train_timesteps : 1000
+      beta_start : 0.0002
+      beta_end : 0.03
+      beta_schedule : "scaled_linear"
+      prediction_type : "sample" # 预测 x0
+      clip_sample : True 
+dataset:
+  num_workers: 2
+  batch_size: 128
+  dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize.pt
+  test_dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset 
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_test.pt
+      
+trainer:
+  max_epochs: 1000
+  accelerator: "gpu"
+  devices: 1
+  precision: 16-mixed
+  log_every_n_steps: 100
+  gradient_clip_val: 1.0                # ⭐
+  accumulate_grad_batches: 4
+#callbacks:
+
+
+
+logger:
+  target: pytorch_lightning.loggers.tensorboard.TensorBoardLogger
+  params:
+    save_dir: logs/diffulog
+    name: panel_diffu_logs
+
+

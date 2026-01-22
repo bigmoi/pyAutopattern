@@ -138,13 +138,14 @@ def rasterize_loops_to_grayscale(
     out_size: int = 128,
     oversample: int = 4,
     pad_ratio: float = 0.06,
-) -> torch.Tensor:
+) -> Tuple[torch.Tensor, float]:
     """
     ！！！注意 这个函数只产生轮廓线，不填充内部。需要填充使用 rasterize_loops_to_filled_mask。
     将多个轮廓环 rasterize 成一张灰度图（轮廓为白，背景黑） 
     采用 oversample + downsample 方式产生抗锯齿灰度边缘。
 
-    返回：Tensor [1, H, W]，float32，范围 [0,1]
+    返回：(Tensor [1, H, W], scale_factor)
+          scale_factor: 在最终输出图像(out_size)中，1个物理单位对应多少像素。
     """
     H = W = out_size
     hi = out_size * oversample
@@ -153,7 +154,7 @@ def rasterize_loops_to_grayscale(
     # 收集所有点，计算 bbox
     all_pts = [p for loop in loops for p in loop]
     if len(all_pts) == 0:
-        return torch.zeros((1, H, W), dtype=torch.float32)
+        return torch.zeros((1, H, W), dtype=torch.float32), 1.0
 
     xs = [p[0] for p in all_pts]
     ys = [p[1] for p in all_pts]
@@ -164,15 +165,16 @@ def rasterize_loops_to_grayscale(
     height = max(max_y - min_y, 1e-6)
 
     # 等比缩放到 hi x hi（留 pad，且居中）
-    scale = (hi - 2 * pad) / max(width, height)
-    dx = pad + (hi - 2 * pad - width * scale) * 0.5
-    dy = pad + (hi - 2 * pad - height * scale) * 0.5
+    # scale_hi 是在高分辨率画布下的缩放比（像素/物理单位）
+    scale_hi = (hi - 2 * pad) / max(width, height)
+    dx = pad + (hi - 2 * pad - width * scale_hi) * 0.5
+    dy = pad + (hi - 2 * pad - height * scale_hi) * 0.5
 
     def transform(p: Tuple[float, float]) -> Tuple[float, float]:
         x, y = p
         # 注意：图像坐标 y 轴向下，因此这里用 max_y - y 做翻转
-        xx = (x - min_x) * scale + dx
-        yy = (max_y - y) * scale + dy
+        xx = (x - min_x) * scale_hi + dx
+        yy = (max_y - y) * scale_hi + dy
         return (float(xx), float(yy))
 
     img_hi = Image.new("L", (hi, hi), 0)
@@ -189,18 +191,22 @@ def rasterize_loops_to_grayscale(
     # 下采样到目标大小：得到更平滑的灰度边缘
     img = img_hi.resize((W, H), resample=Image.LANCZOS)   #type: ignore
     arr = np.array(img, dtype=np.float32) / 255.0
-    return torch.from_numpy(arr).unsqueeze(0)  # [1,H,W]
+
+    # 计算最终输出图层面的 scale (像素/物理单位)
+    final_scale = scale_hi / oversample
+
+    return torch.from_numpy(arr).unsqueeze(0), final_scale  # [1,H,W], float
 
 def rasterize_loops_to_filled_mask(
     loops: List[List[Tuple[float, float]]],
     out_size: int = 128,
     oversample: int = 4,
-    pad_ratio: float = 0.06,
-) -> torch.Tensor:
+    pad_ratio: float = 0.05,
+) -> Tuple[torch.Tensor, float]:
     """
     将多个轮廓环 rasterize 成一张二值掩码图（轮廓内部填充为白，背景黑）。
     采用 oversample + downsample 方式产生抗锯齿边缘。
-    返回：Tensor [1, H, W]，float32，范围 [0,1]
+    返回：(Tensor [1, H, W], scale_factor)
     """
     H = W = out_size
     hi = out_size * oversample
@@ -209,7 +215,7 @@ def rasterize_loops_to_filled_mask(
     # 收集所有点，计算 bbox
     all_pts = [p for loop in loops for p in loop]
     if len(all_pts) == 0:
-        return torch.zeros((1, H, W), dtype=torch.float32)
+        return torch.zeros((1, H, W), dtype=torch.float32), 1.0
 
     xs = [p[0] for p in all_pts]
     ys = [p[1] for p in all_pts]
@@ -220,15 +226,15 @@ def rasterize_loops_to_filled_mask(
     height = max(max_y - min_y, 1e-6)
 
     # 等比缩放到 hi x hi（留 pad，且居中）
-    scale = (hi - 2 * pad) / max(width, height)
-    dx = pad + (hi - 2 * pad - width * scale) * 0.5
-    dy = pad + (hi - 2 * pad - height * scale) * 0.5
+    scale_hi = (hi - 2 * pad) / max(width, height)
+    dx = pad + (hi - 2 * pad - width * scale_hi) * 0.5
+    dy = pad + (hi - 2 * pad - height * scale_hi) * 0.5
 
     def transform(p: Tuple[float, float]) -> Tuple[float, float]:
         x, y = p
         # 注意：图像坐标 y 轴向下，因此这里用 max_y - y 做翻转
-        xx = (x - min_x) * scale + dx
-        yy = (max_y - y) * scale + dy
+        xx = (x - min_x) * scale_hi + dx
+        yy = (max_y - y) * scale_hi + dy
         return (float(xx), float(yy))
 
     img_hi = Image.new("L", (hi, hi), 0)
@@ -247,7 +253,12 @@ def rasterize_loops_to_filled_mask(
     # 下采样到目标大小：得到更平滑的灰度边缘
     img = img_hi.resize((W, H), resample=Image.LANCZOS)   #type: ignore
     arr = np.array(img, dtype=np.float32) / 255.0
-    return torch.from_numpy(arr).unsqueeze(0)  # [1,H,W]
+
+    # 计算最终输出图层面的 scale (像素/物理单位)
+    #如果要计算原始物理大小，可以用 final_size = out_size / final_scale
+    final_scale = scale_hi / oversample 
+
+    return torch.from_numpy(arr).unsqueeze(0), final_scale  # [1,H,W], float
 
 ##以下部分为新添加的特征计算函数
 
@@ -484,7 +495,6 @@ def compute_lpe_from_adjacency(A: np.ndarray, k: int = 8, eps: float = 1e-8) -> 
 
     return torch.from_numpy(pe)  # [n,k]
 
-
 def build_graph_from_json(
     json_path: str,
     label2id: Dict[str, int],
@@ -518,7 +528,7 @@ def build_graph_from_json(
     node_y: List[int] = []
     node_label_str: List[str] = []
     node_panel_id: List[str] = []
-
+    node_scales: List[float] = [] # 存储缩放比例
     for p in panels:
         lbl = p.get("label", "UNKNOWN")
         if lbl not in label2id:
@@ -526,27 +536,30 @@ def build_graph_from_json(
         y_id = label2id[lbl]
 
         loops = extract_panel_loops(p, samples_per_edge=samples_per_edge)
-        # img = rasterize_loops_to_grayscale(
+        # img, scale = rasterize_loops_to_grayscale(
         #     loops=loops,
         #     out_size=image_size,
         #     oversample=oversample,
-        # )  # [1,H,W]
-        img=rasterize_loops_to_filled_mask(
+        # )  # [1,H,W], scale
+        img, scale = rasterize_loops_to_filled_mask(
             loops=loops,
             out_size=image_size,
-            oversample=oversample)   # [1,H,W]
+            oversample=oversample)   # [1,H,W], scale
 
         node_imgs.append(img)
         node_y.append(y_id)
         node_label_str.append(lbl)
         node_panel_id.append(p.get("id", ""))
-
+        node_scales.append(scale)
+        
     if num_nodes > 0:
         x = torch.stack(node_imgs, dim=0).to(torch.float32)  # [N,1,H,W]
         y = torch.tensor(node_y, dtype=torch.long)           # [N]
+        scales = torch.tensor(node_scales, dtype=torch.float32).unsqueeze(1) # [N, 1]
     else:
         x = torch.zeros((0, 1, image_size, image_size), dtype=torch.float32)
         y = torch.zeros((0,), dtype=torch.long)
+        scales = torch.zeros((0, 1), dtype=torch.float32)
 
     # -------- edges: edge_index --------
     # 这里把每条 stitch 当作一条“无向关系”，在 edge_index 里存成双向两条边
@@ -611,8 +624,8 @@ def build_graph_from_json(
 
     # -------- Data --------
     data = Data(x=x, edge_index=edge_index, y=y)
-    data.LPE = LPE
-
+    data.LPE = LPE  # [N, lpe_dim] 拉普拉斯位置嵌入
+    data.scales = scales  # (N,1) 存储缩放比例 (pixels per physical unit)
      # 保存组件（便于后续 pad）                                        # 总计 N*（1+1+hop_k+4*num_types_now） 目前暂定为61
     data.deg_norm = feats["deg_norm"].to(torch.float32)               # (N,1) 节点的“去自环度”的归一化值。
     data.self_loop = feats["self_loop"].to(torch.float32)             # (N,1) 节点在 stitches 里出现自环（u==v）的次数，做了归一化
@@ -679,7 +692,7 @@ def build_dataset_from_folder(
     if len(json_paths) == 0:
         raise FileNotFoundError(f"未在目录中找到任何 json: {json_dir}")
 
-    label2id: Dict[str, int] = {}
+    label2id: Dict[str, int] = {'腰后': 0, '腰前': 1, '裙前中': 2, '衣身前中': 3, '领': 4, '衣身后中': 5, '右袖': 6, '裙后中': 7, '左袖': 8, '右前裤': 9, '右后裤': 10, '左后裤': 11, '左前裤': 12, '腰': 13}
     graphs: List[Data] = []
 
     for p in json_paths:
@@ -728,16 +741,16 @@ def build_dataset_from_folder(
 if __name__ == "__main__":
     # 例子：
     #   python build_dataset.py 这里直接写死路径更清晰
-    json_dir = r"D:\myproj\third_classes_正确label\all"
-    out_path = "datas/garment_graph_dataset_plus.pt"
+    json_dir = r"E:\jsondatas_test"
+    out_path = "datas/garment_graph_dataset__scalesize_512_test.pt"
 
     build_dataset_from_folder(
         json_dir=json_dir,
         out_pt_path=out_path,
-        image_size=128,        # 轮廓灰度图大小
+        image_size=512,        # 轮廓灰度图大小
         samples_per_edge=64,   # 每条边采样点数（越大轮廓越细，但更慢）
         lpe_dim=8,             # LPE 维度
-        oversample=8,          # 抗锯齿倍率
+        oversample=2,          # 抗锯齿倍率
     )
 
     # 加载：
