@@ -259,7 +259,7 @@ class LatentDiffusion(pl.LightningModule):
         return z * self.scale_factor
         
     @torch.no_grad()
-    def decode_first_stage(self, z, batch):
+    def decode_first_stage(self, z, bath):
         z = 1. / self.scale_factor * z
         return self.first_stage_model.decode(z)
 
@@ -368,7 +368,6 @@ class LatentDiffusion(pl.LightningModule):
             noise_pred_uncond = self.model(latents, t_batch, uncond_emb)
             # Predict Cond
             noise_pred_cond = self.model(latents, t_batch, cond_emb)
-            
             # CFG
             if guidance_scale > 1.0:
                 noise_pred = noise_pred_uncond + guidance_scale * (noise_pred_cond - noise_pred_uncond)

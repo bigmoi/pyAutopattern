@@ -49,9 +49,9 @@ def main (args=None):
     pl.seed_everything(cfg.get("seed_everything", 42))
     #  配置 EarlyStopping (早停)
     early_stop_callback = EarlyStopping(
-        monitor='val/loss',      # 监控的指标
+        monitor='train/loss',      # 监控的指标
         min_delta=1e-6,               # 视为提升的最小变化量
-        patience=400,                  # 容忍多少个 epoch 指标没有改善
+        patience=10,                  # 容忍多少个 epoch 指标没有改善
         verbose=True,                 # 输出日志
         mode='min'                    # 'min' 表示指标越小越好
     )

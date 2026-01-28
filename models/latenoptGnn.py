@@ -10,16 +10,53 @@ import os
 from pytorch_lightning.trainer.states import RunningStage
 
 # ==========================================
-# 1. GNN Refiner 模型定义
+# 1. 镜像注意力模块 (用于特征层面的纠偏)
+# ==========================================
+
+class MirrorAttention(nn.Module):
+    """
+    利用 LPE 在全图中寻找拓扑对称的节点，并提取其特征作为参考。
+    """
+    def __init__(self, channels, lpe_dim=8):
+        super().__init__()
+        self.query = nn.Linear(lpe_dim, channels)
+        self.key = nn.Linear(lpe_dim, channels)
+        self.temperature = nn.Parameter(torch.ones(1) * 0.5)
+
+    def forward(self, h, lpe, h_flipped, batch_index):
+        """
+        h: 当前节点特征 [N, hidden]
+        lpe: 位置编码 [N, lpe_dim]
+        h_flipped: 预先映射好的翻转特征池 [N, hidden]
+        batch_index: 节点所属图的索引
+        """
+        # 谱图理论中，对称点的 LPE 满足 phi_i ≈ ±phi_j，取绝对值处理
+        lpe_abs = torch.abs(lpe)
+        q = self.query(lpe_abs)
+        k = self.key(lpe_abs)
+        
+        # 计算注意力得分 [N, N]
+        attn = torch.matmul(q, k.transpose(0, 1)) / (q.shape[-1]**0.5)
+        
+        # 隔离 Batch：不同衣服之间不产生纠偏关系
+        mask = (batch_index.unsqueeze(0) == batch_index.unsqueeze(1))
+        
+        # 修复 FP16 溢出：使用 -1e4 替代 -1e9
+        fill_value = -1e4 if attn.dtype == torch.float16 else -1e9
+        attn = attn.masked_fill(~mask, fill_value)
+        attn = F.softmax(attn / self.temperature, dim=-1)
+        
+        # 聚合镜像节点的翻转特征
+        h_mirror = torch.matmul(attn, h_flipped)
+        return h_mirror
+
+# ==========================================
+# 2. GNN Refiner 核心架构
 # ==========================================
 
 class GATResidualBlock(nn.Module):
-    """
-    带残差连接和 LayerNorm 的 GATv2 模块
-    """
     def __init__(self, channels, heads=4, dropout=0.1):
         super().__init__()
-        # concat=False 保证输出维度不膨胀，便于直接做残差加法
         self.gat = GATv2Conv(channels, channels, heads=heads, concat=False, dropout=dropout)
         self.norm = LayerNorm(channels)
         self.act = nn.SiLU()
@@ -28,61 +65,58 @@ class GATResidualBlock(nn.Module):
         identity = x
         out = self.norm(x)
         out = self.gat(out, edge_index)
-        # 残差连接：保留原有特征，叠加图注意力计算出的变化
         return identity + self.act(out)
 
 class LatentGNNRefiner(nn.Module):
-    def __init__(self, in_channels, lpe_dim=8, hidden_channels=512, num_layers=3, heads=4):
+    def __init__(self, in_channels, lpe_dim=8, hidden_channels=256, num_layers=3, heads=4):
         super().__init__()
-        
-        # 1. Stem: 特征融合层
-        # 将 [Latent(1024)] 与 [LPE(8)] 拼接，映射到隐藏层
+        # Stem: 接收 Latent(1024) + LPE(8)
         self.stem = nn.Linear(in_channels + lpe_dim, hidden_channels)
         
-        # 2. Backbone: 深层图网络
         self.layers = nn.ModuleList([
             GATResidualBlock(hidden_channels, heads=heads) 
             for _ in range(num_layers)
         ])
         
-        # 3. Head: 输出层
-        # 预测的是"修正偏移量 (Residual Delta)"，而不是全新的 Latent
-        self.head = nn.Linear(hidden_channels, in_channels)
-        self.norm = nn.LayerNorm(in_channels)
+        # 纠偏层
+        self.mirror_gate = MirrorAttention(hidden_channels, lpe_dim)
         
-        # [Trick] 零初始化：
-        # 让 GNN 初始输出为 0，即初始阶段 z_refined = z_input
-        # 这能防止训练初期 GNN 剧烈破坏 DiT 生成的本来还不错的结构
+        # 输出层：预测 Delta
+        self.head = nn.Linear(hidden_channels, in_channels)
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
 
-    def forward(self, x, lpe, edge_index):
+    def forward(self, x, lpe, edge_index, batch_index):
         """
-        x: [Total_Nodes, C, H, W] -> [N, 4, 16, 16]
-        lpe: [Total_Nodes, lpe_dim]
-        edge_index: [2, E]
+        x: [N, 4, 16, 16]
         """
         B_nodes, C, H, W = x.shape
+        x_flat = x.reshape(B_nodes, -1) # [N, 1024]
         
-        # --- 1. 特征展平与位置编码融合 ---
-        # [N, C, H, W] -> [N, C*H*W] -> [N, 1024]
-        x_flat = x.reshape(B_nodes, -1)
+        # --- 准备翻转参考特征 (在 1024 维度操作以避开 view 错误) ---
+        x_flipped_spatial = torch.flip(x, dims=[-1]) 
+        x_flipped_flat = x_flipped_spatial.reshape(B_nodes, -1)
         
-        # 拼接 GPS 坐标 (LPE)
-        feat = torch.cat([x_flat, lpe], dim=-1) # [N, 1024 + 8]
+        # --- 映射到隐藏空间 ---
+        h = self.stem(torch.cat([x_flat, lpe], dim=-1))
+        h_flipped_ref = self.stem(torch.cat([x_flipped_flat, lpe], dim=-1))
         
-        # --- 2. GNN 消息传递 ---
-        h = self.stem(feat)
+        # 局部图卷积
         for layer in self.layers:
             h = layer(h, edge_index)
+            
+        # 全局对称纠偏
+        h_mirror = self.mirror_gate(h, lpe, h_flipped_ref, batch_index)
         
-        # --- 3. 残差修正 ---
+        # 修正逻辑：向镜像特征靠拢
+        h = h + 0.1 * (h_mirror - h)
+        
         delta = self.head(h)
         out = x_flat + delta 
-        
         return out.view(B_nodes, C, H, W)
 
 # ==========================================
+# 3. 训练与全图 Loss 系统
 # ==========================================
 
 class RefinedLatentDiffusion(pl.LightningModule):
@@ -91,13 +125,11 @@ class RefinedLatentDiffusion(pl.LightningModule):
         self.save_hyperparameters()
         self.model_config = model_config
         
-        # --- 1. 加载并彻底冻结 LDM ---
-        print(f"Loading Frozen LDM from {model_config['ldm_ckpt_path']}...")
+        # 加载 LDM 并冻结
         self.ldm = LatentDiffusion.load_from_checkpoint(model_config['ldm_ckpt_path'])
         self.ldm.eval()
-        self.ldm.requires_grad_(False) # 确保 DiT 权重完全不更新
+        self.ldm.requires_grad_(False)
         
-        # --- 2. 实例化 GNN 精炼器 ---
         latent_dim = model_config['latent_channels'] * (model_config['latent_size']**2)
         self.refiner = LatentGNNRefiner(
             in_channels=latent_dim,
@@ -107,128 +139,111 @@ class RefinedLatentDiffusion(pl.LightningModule):
             heads=model_config.get('gnn_heads', 4)
         )
 
+    def compute_symmetry_energy(self, z, lpe, batch_index):
+        """
+        自监督对称能量损失：全图视角下衡量镜像一致性。
+        """
+        N = z.shape[0]
+        z_flat = z.reshape(N, -1)
+        
+        # 基于 LPE 绝对值计算全图匹配
+        lpe_abs = torch.abs(lpe)
+        dist_lpe = torch.cdist(lpe_abs, lpe_abs)
+        
+        # 隔离 Batch 且建立软匹配权重
+        mask = (batch_index.unsqueeze(0) == batch_index.unsqueeze(1)).float()
+        S = torch.exp(-dist_lpe / 0.1) * mask
+        S = S / (S.sum(dim=-1, keepdim=True) + 1e-8)
+        
+        # 计算镜像目标
+        z_flipped = torch.flip(z, dims=[-1]).reshape(N, -1)
+        z_target = torch.matmul(S, z_flipped)
+        
+        return F.mse_loss(z_flat, z_target)
+
     def training_step(self, batch, batch_idx):
         raw_image = batch.image
-        edge_index = batch.edge_index
-        labels = batch.labelid
         LPE = batch.LPE
-        cond_struct = batch.cond_struct
+        edge_index = batch.edge_index
+        batch_idx_vec = batch.batch
         
-        
-        # 1. 获取真值锚点 (GT Latent)
         with torch.no_grad():
-            processed_img = raw_image * 2.0 - 1.0
-            z_gt = self.ldm.encode_first_stage(processed_img, batch)
-                        
-            # 让 DiT 亲自跑 10 步采样。
-            # 这会生成一个"包含 DiT 特有结构缺陷"的 Latent，作为 GNN 的负样本素材。
+            # 获取 GT 和生成输入
+            z_gt = self.ldm.encode_first_stage(raw_image * 2.0 - 1.0, batch)
             z_input = self.ldm.sample(
-               labels, LPE, cond_struct,num_inference_steps=10, guidance_scale=2.5,laten=True
+                batch.labelid, LPE, batch.cond_struct, 
+                num_inference_steps=10, guidance_scale=1, laten=True
             )
 
-        # 2. GNN 精炼
-        # GNN 看着 LPE (我是谁，我在哪) 和 z_input (DiT画坏的图)
-        # 试图将其修回 z_gt
-        z_refined = self.refiner(z_input, LPE, edge_index)
+        # GNN 纠偏
+        z_refined = self.refiner(z_input, LPE, edge_index, batch_idx_vec)
         
-        # 3. 计算 Loss (Latent Space MSE)
+        # Loss 1: 语义保真度 (MSE vs GT)
         loss_mse = F.mse_loss(z_refined, z_gt)
+        loss_anchor = F.mse_loss(z_refined, z_input)
+        # Loss 2: 结构纠偏度 (Symmetry Energy)
+        # 强制全图拓扑对称的零件在内容上也对称
+        loss_sym = self.compute_symmetry_energy(z_refined, LPE, batch_idx_vec)
         
-        self.log("train/loss", loss_mse, prog_bar=True, batch_size=raw_image.shape[0])
-        return loss_mse
+        total_loss = loss_mse + loss_anchor + 2.0 * loss_sym # 权重可调 不侧重相似度，侧重对称性
+        
+        self.log_dict({
+            "train/loss": total_loss,
+            "train/anchor": loss_anchor,
+            "train/mse": loss_mse,
+            "train/sym_energy": loss_sym
+        }, prog_bar=True, batch_size=raw_image.shape[0])
+        
+        return total_loss
 
     def validation_step(self, batch, batch_idx):
-        # 验证逻辑同理，固定一个 t_start 以便观察指标稳定性
-        raw_image = batch.image
-        edge_index = batch.edge_index
-        labels = batch.labelid
-        LPE = batch.LPE
-        cond_struct = batch.cond_struct
-        
         with torch.no_grad():
-            z_gt = self.ldm.encode_first_stage(raw_image * 2.0 - 1.0, batch)
-            
+            z_gt = self.ldm.encode_first_stage(batch.image * 2.0 - 1.0, batch)
             z_input = self.ldm.sample(
-               labels, LPE, cond_struct,num_inference_steps=10, guidance_scale=2.5,laten=True
+                batch.labelid, batch.LPE, batch.cond_struct, 
+                num_inference_steps=10, guidance_scale=2.5, laten=True
             )
-            
-            z_refined = self.refiner(z_input, LPE, edge_index)
+            z_refined = self.refiner(z_input, batch.LPE, batch.edge_index, batch.batch)
             
             loss = F.mse_loss(z_refined, z_gt)
-            loss_baseline = F.mse_loss(z_input, z_gt) # 看看 GNN 是否比 DiT 直出更好
+            self.log("val/loss", loss, prog_bar=True, batch_size=batch.image.shape[0])
             
-            self.log("val/loss", loss, prog_bar=True,batch_size=raw_image.shape[0])
-            self.log("val/baseline_loss", loss_baseline,batch_size=raw_image.shape[0])
-            
-            # --- Visualization ---
             if batch_idx == 0:
                 self.visualize_results(batch, z_gt, z_input, z_refined, batch_idx)
 
-    def visualize_results(self, batch, z_gt, z_input, z_refined, batch_idx):
-        """
-        可视化对比: GT vs DiT直出(Input) vs GNN精炼(Refined)
-        """
-        # 解码 Latent 到 Pixel Space
-        # decode_first_stage 返回值通常在 [-1, 1] 左右 (取决于 VAE)
-        # 我们进行统一归一化处理到 [0, 1]
-        with torch.no_grad():
-            # 1. Decode
-            rec_gt = self.ldm.decode_first_stage(z_gt, batch)
-            rec_input = self.ldm.decode_first_stage(z_input, batch)
-            rec_refined = self.ldm.decode_first_stage(z_refined, batch)
-            
-            # 2. Normalize & Clamp [0, 1]
-            x_gt = (rec_gt + 1.0) / 2.0
-            x_input = (rec_input + 1.0) / 2.0
-            x_refined = (rec_refined + 1.0) / 2.0
-            
-            x_gt = torch.clamp(x_gt, 0.0, 1.0)
-            x_input = torch.clamp(x_input, 0.0, 1.0)
-            x_refined = torch.clamp(x_refined, 0.0, 1.0)
-
-        bsz = x_gt.shape[0]
-        # 保存路径
-        base_dir = self.logger.log_dir if self.logger else "logs"
-        save_dir = os.path.join(base_dir, "test_visualizations_gnn")
-        os.makedirs(save_dir, exist_ok=True)
-        
-        # 只取前 8 张做 Grid
-        N = min(bsz, 8)
-        
-        x_gt_vis = x_gt[:N].cpu()
-        x_input_vis = x_input[:N].cpu()
-        x_refined_vis = x_refined[:N].cpu()
-        
-        # 拼接: Top: GT, Mid: DiT(Broken), Bottom: GNN(Fixed)
-        comparison = torch.cat([x_gt_vis, x_input_vis, x_refined_vis], dim=0)
-        
-        save_path = os.path.join(save_dir, f"epoch_{self.current_epoch}_batch_{batch_idx}.png")
-        if self.training or (self.trainer and self.trainer.state.stage == RunningStage.VALIDATING):
-             save_image(comparison, save_path, nrow=N, normalize=False)
-        elif self.trainer.state.stage == RunningStage.TESTING:
-            #如果是测试阶段，保存每一个batch下的图片和gt的拼接
-            for i in range(comparison.shape[0]):
-                save_image(comparison[i], os.path.join(save_dir, f"test_epoch_{self.current_epoch}_batch_{batch_idx}_img_{i}.png"), normalize=False)
-
+    # ==========================================
+    # 推理与可视化逻辑
+    # ==========================================
 
     @torch.no_grad()
-    def sample(self, batch, num_inference_steps=50, guidance_scale=1.5):
-        """
-        最终推理接口
-        """
-        # 1. DiT 正常生成
-        z_gen = self.ldm_diffusion_process(batch, num_inference_steps, guidance_scale)
+    def sample(self,labelid, LPE, cond_struct, num_inference_steps=50, guidance_scale=1.5):
+        # 判定 batch_index
+
+
+       
+
+        z_gen = self.ldm.sample_latents(labelid, LPE, cond_struct, num_inference_steps, guidance_scale)
+
+        num_nodes = z_gen.shape[0]
+        batch_index = torch.zeros(num_nodes, dtype=torch.long, device=z_gen.device)#推理时使用单独图， batch_index 全 0
+
+        z_refined = self.refiner(z_gen, LPE, cond_struct.edge_index, batch_index)
         
-        # 2. GNN 精炼
-        z_refined = self.refiner(z_gen, batch.LPE, batch.edge_index)
-        
-        # 3. VAE 解码
-        recons = self.ldm.decode_first_stage(z_refined, batch)
+        recons = self.ldm.decode_first_stage(z_refined, None)
         return torch.clamp((recons + 1.0) / 2.0, 0.0, 1.0)
 
-    def ldm_diffusion_process(self, batch, steps, cfg):
-        # 你的 LDM 原始采样逻辑，只返回 Latent
-        return self.ldm.sample_latents(batch, steps, cfg)
+    def visualize_results(self, batch, z_gt, z_input, z_refined, batch_idx):
+        save_dir = os.path.join(self.logger.log_dir if self.logger else "logs", "visualizations")
+        os.makedirs(save_dir, exist_ok=True)
+        
+        with torch.no_grad():
+            x_gt = torch.clamp((self.ldm.decode_first_stage(z_gt, batch) + 1.0) / 2.0, 0.0, 1.0)
+            x_in = torch.clamp((self.ldm.decode_first_stage(z_input, batch) + 1.0) / 2.0, 0.0, 1.0)
+            x_rf = torch.clamp((self.ldm.decode_first_stage(z_refined, batch) + 1.0) / 2.0, 0.0, 1.0)
+            
+        N = min(x_gt.shape[0], 8)
+        comparison = torch.cat([x_gt[:N], x_in[:N], x_rf[:N]], dim=0).cpu()
+        save_image(comparison, os.path.join(save_dir, f"val_ep{self.current_epoch}.png"), nrow=N)
 
     def configure_optimizers(self):
         return torch.optim.AdamW(self.refiner.parameters(), lr=self.model_config.get('lr', 1e-4))
