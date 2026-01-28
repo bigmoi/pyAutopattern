@@ -74,7 +74,9 @@ class GarmentGraphNodeDataset(Dataset):
         if not hasattr(data, "cond_struct"):
             raise AttributeError("Data 中不存在 cond_struct")
         cond_struct = data.cond_struct[n_idx].to(torch.float32) 
+        #
         scales = data.scales[n_idx].to(torch.float32)
+
         # 返回（可以按需删减/增加）
         return {
             "image": gray_image,       # Tensor [C,H,W]

@@ -181,7 +181,7 @@ class GnnOptModel(pl.LightningModule):
             posterior_ge = self.vae.make_prior(y_cond)
             
             # GT Latent
-            #这里暂时保留时使用随机采样，后续开率舒勇均值评估修复效果 
+            #这里暂时保留时使用随机采样，后续使用均值评估修复效果 
             z_gt = posterior_gt.mode()
             
             # Input Latent (with noise)

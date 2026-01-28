@@ -1,0 +1,52 @@
+configname: latenvaeconfig
+seed_everything: 3407
+
+model:
+  target: models.latenvae.AutoencoderKL
+  params:
+    model_config:
+      # --- 图像与通道参数 ---
+      resolution: 128       # 输入图片分辨率 [H, W]
+      in_channels: 1        # 输入图片通道数 (灰度图为 1)
+      out_ch: 1             # 输出图片通道数 (灰度图为 1)
+      ch : 32
+      # --- VAE 结构参数 ---
+      embed_dim: 4     # 潜在空间通道数 (z_channels)
+      ch_mult: [1, 2, 2, 4]    # 下采样倍率 128 -> 64 -> 32 -> 16 (最终 embed_dimx16x16)
+      num_res_blocks: 2
+      attn_resolutions: []
+      loss_type: "mse"  # 重建损失类型: "l1", "mse"
+      
+      # --- 训练参数 ---
+      lr: 1e-4 # Stable Diffusion VAE typical LR
+      dropout: 0.0
+      kl_weight: 1e-5  # VAE KL 损失权重
+      
+dataset:
+  num_workers: 4
+  batch_size: 64
+  dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize.pt
+  test_dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset 
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_test.pt
+  val_dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset 
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_val.pt
+trainer:
+  max_epochs: 200
+  accelerator: "gpu"
+  devices: 1
+  precision: 16-mixed
+  log_every_n_steps: 10
+  gradient_clip_val: 1.0
+
+logger:
+  target: pytorch_lightning.loggers.tensorboard.TensorBoardLogger
+  params:
+    save_dir: logs/latenvaelog
+    name: vae_logs

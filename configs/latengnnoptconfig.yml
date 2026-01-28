@@ -1,0 +1,65 @@
+configname: latendiffusion
+seed_everything: 3407
+model:
+  target: models.latenoptGnn.RefinedLatentDiffusion
+  params:
+    model_config:
+      # --- 0. Pre-trained Components (Frozen) ---
+      # 必须指定训练好的 DiT 模型路径，它将被加载并冻结
+      ldm_ckpt_path: logs/latendiffusion/sdlogs/version_15/checkpoints/latendiffusion-689-0.1317.ckpt
+      
+      # 必须与 LDM 训练时的配置保持一致，用于计算 GNN 的输入维度
+      latent_size: 16       # GNN input spatial size
+      latent_channels: 4    # GNN input channels
+      scale_factor: 0.85    # 用于 VAE decode 时的缩放
+      
+      # --- 1. GNN Refiner 核心架构 ---
+      # Input Dim = 4 * 16 * 16 = 1024 + LPE_dim
+      gnn_hidden: 512       # GAT 隐藏层维度，建议 512 或 768
+      gnn_layers: 4         # GNN 层数，3-5 层通常足够处理拓扑关系
+      gnn_heads: 8          # GATv2 的多头注意力数量
+      gnn_dropout: 0.1      # 防止过拟合
+      
+      # --- 2. 辅助特征维度 ---
+      lpe_dim: 8            # 必须与数据预处理中的 LPE 维度一致
+      
+      # --- 3. 训练策略: 破坏与重构 (Damage & Reconstruct) ---
+      # 这里的参数控制 training_step 中的 run_fast_reconstruction
+      reconstruction_steps: 10  # DiT 往回跑的步数，步数越多，伪影越真实但训练越慢
+      damage_t_min: 300         # 破坏程度下限 (太低则 GNN 学不到东西)
+      damage_t_max: 700         # 破坏程度上限 (太高则 DiT 无法还原轮廓)
+      
+      # --- 4. 优化器配置 ---
+      lr: 1.0e-4            # GNN 的学习率，通常比 DiT 略大一点或持平 bounded to [0,1] usually
+
+dataset:
+  useGraphLoader: true
+  num_workers: 1
+  batch_size: 4 # Latents are smaller, can increase batch size maybe
+  dataset_config:
+    target: dataset.pyg_wholegraph_dataset.WholeGraphDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize.pt
+  test_dataset_config:
+    target: dataset.pyg_wholegraph_dataset.WholeGraphDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_test.pt
+  val_dataset_config:
+    target: dataset.pyg_wholegraph_dataset.WholeGraphDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_val.pt
+      
+trainer:
+  max_epochs: 100
+  accelerator: "gpu"
+  devices: 1
+  precision: 16-mixed
+  log_every_n_steps: 10
+  gradient_clip_val: 1.0
+  accumulate_grad_batches: 1
+
+logger:
+  target: pytorch_lightning.loggers.tensorboard.TensorBoardLogger
+  params:
+    save_dir: logs/latengnnrefine
+    name: Gatlogs

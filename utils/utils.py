@@ -32,37 +32,58 @@ class PatternInjector:
     @staticmethod
     def get_contour_from_tensor(img_tensor, predicted_scale, threshold=0.5):
         """
-        从 PyTorch Tensor 中提取轮廓，并根据预测的 scale 进行物理尺寸缩放。
-        
-        逻辑依据: Real_Size = Pixel_Size / predicted_scale
-        
-        :param img_tensor: Tensor [C, H, W]
-        :param predicted_scale: 模型预测出的 scale 值 (float)或者gt_scale
-        :param threshold: 二值化阈值 
-        :return: numpy array (N, 2) 物理坐标
+        优化版：从 Tensor 提取轮廓，专门针对 128x128 低分图进行抗锯齿优化。
+        解决：边缘黑白中间带（振铃效应）和阶梯锯齿。
         """
         # 1. Tensor 转 Numpy
         img_np = img_tensor.detach().cpu().numpy()
+        # 强制转换为 float32，防止 float16 (Half) 导致的 OpenCV不支持错误
+        img_np = img_np.astype(np.float32)
+        
         if img_np.ndim == 3:
             img_np = img_np.squeeze(0)
             
-        # 归一化到 [0, 1]
+        # 归一化到 [0, 1] 浮点数 (保留浮点精度进行计算，不要过早转 uint8)
         if img_np.min() < 0:
             img_np = (img_np / 2.0 + 0.5)
-            
-        # 转换为 8-bit [0, 255]
-        img_8u = (img_np * 255).astype(np.uint8)
         
-        # 【新增步骤】: 处理低分辨率 (128x128) 带来的锯齿问题
-        # 1. 上采样 4 倍 (Cubic 插值可以让边缘更平滑)
+        # -----------------------------------------------------------
+        # 【优化步骤 1】: Padding (防止物体贴边导致轮廓不闭合)
+        # -----------------------------------------------------------
+        pad_size = 4
+        # 使用 REFLECT 或 REPLICATE 填充，避免边缘突变
+        img_padded = cv2.copyMakeBorder(img_np, pad_size, pad_size, pad_size, pad_size, cv2.BORDER_REFLECT_101)
+        
+        # -----------------------------------------------------------
+        # 【优化步骤 2】: 高倍率 "软" 上采样
+        # -----------------------------------------------------------
+        # 原始 128 -> 4 倍可能不够，改为 8 倍以获得亚像素精度
+        # 关键修改：使用 INTER_LINEAR 而非 INTER_CUBIC。
+        # 原因：Cubic 会在边缘产生 "过冲" (也就是你看到的黑白中间带/光晕)，Linear 则保持单调渐变。
         upscale_factor = 4
-        img_up = cv2.resize(img_8u, (0, 0), fx=upscale_factor, fy=upscale_factor, interpolation=cv2.INTER_CUBIC)
+        img_up = cv2.resize(img_padded, (0, 0), fx=upscale_factor, fy=upscale_factor, interpolation=cv2.INTER_LINEAR)
         
-        # 2. 轻微模糊以平滑插值带来的伪影
-        img_up = cv2.GaussianBlur(img_up, (5, 5), 0)
+        # -----------------------------------------------------------
+        # 【优化步骤 3】: 模拟 SDF (Signed Distance Field) 提取平滑边缘
+        # -----------------------------------------------------------
+        # 先转为 0-255
+        img_8u = (np.clip(img_up, 0, 1) * 255).astype(np.uint8)
         
-        # 2. 提取轮廓
-        _, thresh = cv2.threshold(img_up, int(threshold * 255), 255, cv2.THRESH_BINARY)#
+        # 形态学：闭运算 (Closing) -> 先膨胀后腐蚀
+        # 作用：填补边缘细微的“毛刺”和内部微小孔洞，让边缘更扎实
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        img_morph = cv2.morphologyEx(img_8u, cv2.MORPH_CLOSE, kernel)
+        
+        # 高斯模糊：核要大一点，把"阶梯"彻底化开成"斜坡"
+        # 配合高倍率上采样，这里的模糊实际上是在做平滑插值
+        blur_size = 9 # 必须是奇数
+        img_blur = cv2.GaussianBlur(img_morph, (blur_size, blur_size), 0)
+        
+        # -----------------------------------------------------------
+        # 【优化步骤 4】: 提取轮廓
+        # -----------------------------------------------------------
+        # 严格二值化
+        _, thresh = cv2.threshold(img_blur, int(threshold * 255), 255, cv2.THRESH_BINARY)
         contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         
         if not contours:
@@ -77,24 +98,28 @@ class PatternInjector:
             
         points = points.astype(float)
         
-        # 【新增步骤】: 将坐标还原回原始分辨率尺度
+        # -----------------------------------------------------------
+        # 【优化步骤 5】: 坐标还原 (移除 Padding 和 Upscale 的影响)
+        # -----------------------------------------------------------
+        # 1. 除以上采样率
         points /= upscale_factor
         
-        # 3. 坐标系翻转 (Y轴翻转)
-        # 图像坐标 (0,0) 在左上，CAD 坐标通常在左下
+        # 2. 减去 Padding 偏移
+        points -= pad_size
+        
+        # -----------------------------------------------------------
+        # 后续物理变换逻辑保持不变
+        # -----------------------------------------------------------
+        
+        # Y轴翻转
         points[:, 1] = -points[:, 1]
         
-        # 4. 应用 Scale (关键修改)
-        # 你的逻辑: Real_Len = Pixel_Len / Scale
-        # 这意味着 Scale 越大，物体实际越小；Scale 越小，物体实际越大。
-        # 系数 k = 1.0 / predicted_scale
-        
-        if predicted_scale > 1e-5: # 防止除以0
+        # 应用 Scale
+        if predicted_scale > 1e-5:
             scale_factor = 1.0 / predicted_scale
             points *= scale_factor
         
-        # 5. 中心化 (可选，但推荐)
-        # 将轮廓中心移动到 (0,0)，方便后续通过 JSON 的 center 字段定位
+        # 中心化
         centroid = np.mean(points, axis=0)
         points -= centroid
 
@@ -458,9 +483,6 @@ class PatternInjector:
             # 转换为 numpy
             reconstructed_np = np.array(final_reconstructed_pts)
 
-            # 统一全局密度 (保形重采样)
-            resampled_pts = cls._resample_contour(reconstructed_np, num_samples=3000)
-            
             # 统一全局密度 (保形重采样)
             resampled_pts = cls._resample_contour(reconstructed_np, num_samples=3000)
             

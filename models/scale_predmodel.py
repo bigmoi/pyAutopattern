@@ -122,9 +122,9 @@ class IntegratedScaleRegressor(pl.LightningModule):
         # ---------------------------------------------------
         # A. 复用条件编码器 (作为特征提取前端)
         # ---------------------------------------------------
-        # 注意：这里我们强制把 encoder 的 dropout 设为 0
+        # 强制把 encoder 的 dropout 设为 0
         # 因为回归任务需要稳定性，不需要做 unconditional dropout
-        dropout_prob=model_config.get("cond_dropout_prob", 0.1)
+        dropout_prob=model_config.get("cond_dropout_prob", 0.0)
         
         self.encoder = StructCondEncoder(
             LPE_dim=model_config["LPE_dim"], 

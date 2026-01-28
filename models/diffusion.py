@@ -400,7 +400,7 @@ class DiffusionModel(pl.LightningModule):
         pred_log_scale = self.scale_predictor(cond_emb)
         pred_scale = torch.exp(pred_log_scale)
         
-        return binary_img, pred_scale
+        return binary_img
 
     # ==========================================
     # 3. 可视化与测试钩子

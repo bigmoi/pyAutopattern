@@ -11,6 +11,7 @@ import json
 import shutil
 # 导入两个模型的类
 from .diffusion import DiffusionModel
+from .latendiffusion import LatentDiffusion
 from .scale_predmodel import IntegratedScaleRegressor
 from utils.utils import PatternInjector
 class CombineModel(pl.LightningModule):
@@ -19,7 +20,10 @@ class CombineModel(pl.LightningModule):
         self.json_folder = json_folder
         # 1. 加载 Diffusion 模型 (负责图像生成)
         print(f"Loading Diffusion Model from {diffu_ckpt_path}...")
-        self.diffusion_model = DiffusionModel.load_from_checkpoint(diffu_ckpt_path)
+        try:
+            self.diffusion_model = DiffusionModel.load_from_checkpoint(diffu_ckpt_path)
+        except :
+            self.diffusion_model = LatentDiffusion.load_from_checkpoint(diffu_ckpt_path)
         self.diffusion_model.eval()
         self.diffusion_model.freeze() # 冻结参数，只做推理
         
@@ -63,12 +67,12 @@ class CombineModel(pl.LightningModule):
                 torch.cuda.manual_seed(seed)
 
         try:
-            gen_images, _ = self.diffusion_model.sample(
+            gen_images = self.diffusion_model.sample(
                 labels=labelid,
                 lpe=LPE,
                 cond_struct=cond_struct,
-                num_inference_steps=50,
-                guidance_scale=1.5
+                num_inference_steps=10,
+                guidance_scale=2.5
             )
         finally:
             # 3. 应用seed完成，恢复原始状态 (以免影响后续操作)

@@ -4,7 +4,8 @@ seed_everything: 3407
 model:
   target: models.combinemodel.CombineModel
   params:
-    diffu_ckpt_path : result/diffusionresult/version_43/checkpoints/diffuconfig-last-epoch=999.ckpt
+    # diffu_ckpt_path : result/diffusionresult/version_43/checkpoints/diffuconfig-last-epoch=999.ckpt
+    diffu_ckpt_path : logs/latendiffusion/sdlogs/version_15/checkpoints/latendiffusion-689-0.1317.ckpt
     scale_ckpt_path : result/scalepredresult/version_43/checkpoints/scalpredconfig-99-0.1818.ckpt
     json_folder : "jsondatastest"
 
@@ -19,6 +20,10 @@ dataset:
     target: dataset.whole_graph_Dataset.WholeGraphDataset
     params:
       datasetpath: datas/garment_graph_dataset__scalesize_test.pt
+  val_dataset_config:
+    target: dataset.whole_graph_Dataset.WholeGraphDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_val.pt
       
 trainer:
   max_epochs: 10
