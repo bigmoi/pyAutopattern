@@ -51,7 +51,7 @@ def main (args=None):
     early_stop_callback = EarlyStopping(
         monitor='train/loss',      # 监控的指标
         min_delta=1e-6,               # 视为提升的最小变化量
-        patience=10,                  # 容忍多少个 epoch 指标没有改善
+        patience=20,                  # 容忍多少个 epoch 指标没有改善
         verbose=True,                 # 输出日志
         mode='min'                    # 'min' 表示指标越小越好
     )
