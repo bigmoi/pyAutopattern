@@ -258,10 +258,10 @@ class RefinedLatentDiffusion(pl.LightningModule):
             
             # --- B. GNN 结构引导 (Structure Intervention) ---
             
-            # 策略：只在中间阶段 (图像成形期) 强力介入
+            # 策略：只在中间阶段 (图像成形期) 介入
             progress = i / len(timesteps)
             
-            if 0.2 <= progress <= 0.7:
+            if 0.1 <= progress <= 0.8:
                 z_pred_x0_flat = z_pred_x0.reshape(z_pred_x0.shape[0], -1)
                 
                 # GNN 计算修正量

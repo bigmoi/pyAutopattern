@@ -15,9 +15,9 @@ model:
       
       # --- 1. GNN Refiner 核心架构 ---
       # Input Dim = 4 * 16 * 16 = 1024 + LPE_dim
-      gnn_hidden: 512       # GAT 隐藏层维度
-      gnn_layers: 4         # GNN 层数，
-      gnn_heads: 8          # GATv2 的多头注意力数量
+      gnn_hidden: 256      # GAT 隐藏层维度
+      gnn_layers: 2        # GNN 层数，
+      gnn_heads: 4          # GATv2 的多头注意力数量
       mask_prob: 0.3          # 随机 Mask 掉的节点比例，迫使 GNN 学会抄邻居
       # --- 2. 辅助特征维度 ---
       lpe_dim: 8            # 必须与数据预处理中的 LPE 维度一致
