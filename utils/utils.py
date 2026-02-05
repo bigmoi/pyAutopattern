@@ -103,22 +103,17 @@ class PatternInjector:
         # -----------------------------------------------------------
         # 1. 除以上采样率
         points /= upscale_factor
-        
         # 2. 减去 Padding 偏移
         points -= pad_size
-        
         # -----------------------------------------------------------
         # 后续物理变换逻辑保持不变
         # -----------------------------------------------------------
-        
         # Y轴翻转
         points[:, 1] = -points[:, 1]
-        
         # 应用 Scale
         if predicted_scale > 1e-5:
             scale_factor = 1.0 / predicted_scale
             points *= scale_factor
-        
         # 中心化
         centroid = np.mean(points, axis=0)
         points -= centroid

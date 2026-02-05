@@ -1,0 +1,41 @@
+configname: combinemodelconfig
+seed_everything: 42
+
+model:
+  target: models.Gnncombinemodel.GnnCombineModel
+  params:
+    # 使用 GNN-Diffusion Refiner 的 Checkpoint
+    diffu_ckpt_path: logs/latengnnrefine/Gatlogs/version_56/checkpoints/latendiffusion-69-0.6388.ckpt
+    # Scale 模型 Checkpoint
+    scale_ckpt_path: result/scalepredresult/version_43/checkpoints/scalpredconfig-99-0.1818.ckpt
+    # 模板 JSON 文件夹
+    json_folder: "jsondatastest"
+
+dataset:
+  num_workers: 0
+  batch_size: 1  
+  useGraphLoader: True # 关键：开启 GDataLoader
+  dataset_config:
+    target: dataset.pyg_wholegraph_dataset.WholeGraphDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize.pt
+  test_dataset_config:
+    target: dataset.pyg_wholegraph_dataset.WholeGraphDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_test.pt
+
+
+trainer:
+  max_epochs: 10 # 仅用于推理，此参数影响不大
+  accelerator: "gpu"
+  devices: 1
+  precision: 16-mixed
+  log_every_n_steps: 10
+  gradient_clip_val: 1.0
+
+
+logger:
+  target: pytorch_lightning.loggers.tensorboard.TensorBoardLogger
+  params:
+    save_dir: logs/Gnncombinemodel
+    name: gnncombine_vis
