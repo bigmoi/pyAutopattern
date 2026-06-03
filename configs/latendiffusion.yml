@@ -1,0 +1,68 @@
+configname: latendiffusion
+seed_everything: 3407
+
+model:
+  target: models.latendiffusion.LatentDiffusion
+  params:
+    model_config:
+      # --- 0. First Stage (VAE) Config ---
+      first_stage_config_path: configs/latenvaeconfig.yml
+      first_stage_ckpt_path: logs/latenvaelog/vae_logs/version_10/checkpoints/latenvaeconfig-153-0.0001.ckpt
+      scale_factor: 0.85 # LDM standard scaling factor
+      
+      # --- 1. 核心模型架构 (DiT for Latent) ---
+      latent_size: 16       # 128 / 8 = 16 (VAE Downsample Factor 8)
+      latent_channels: 4   # VAE embed_dim
+      
+      patch_size: 1        # 16x16 / 2 = 64 tokens.super tiny!
+      hidden_size: 384     # DiT-Small
+      depth: 14            # DiT layer depth
+      num_heads: 6
+      
+      # --- 2. 条件编码器参数 ---
+      LPE_dim: 8
+      num_types: 14
+      hop_k: 3
+      cond_dropout_prob: 0.3
+      
+      # --- 3. 训练与优化 ---
+      lr: 1.0e-4
+      
+      # --- 4. 调度器配置 ---
+      num_train_timesteps : 1000
+      beta_start : 0.0001
+      beta_end : 0.02
+      beta_schedule : "linear"
+      prediction_type : "epsilon" # predict x0 (latents)
+      clip_sample : False # Latents are not bounded to [0,1] usually
+
+dataset:
+  num_workers: 4
+  batch_size: 64 # Latents are smaller, can increase batch size maybe
+  dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize.pt
+  test_dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset 
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_test.pt
+  val_dataset_config:
+    target: dataset.garment_graph_Dataset.GarmentGraphNodeDataset 
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_val.pt
+      
+trainer:
+  max_epochs: 1000
+  accelerator: "gpu"
+  devices: 1
+  precision: 16-mixed
+  log_every_n_steps: 10
+  gradient_clip_val: 1.0
+  accumulate_grad_batches: 1
+
+logger:
+  target: pytorch_lightning.loggers.tensorboard.TensorBoardLogger
+  params:
+    save_dir: logs/latendiffusion
+    name: sdlogs

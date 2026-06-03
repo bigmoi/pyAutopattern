@@ -1,0 +1,59 @@
+configname: latendiffusion
+seed_everything: 3407
+model:
+  target: models.latenoptGnn.RefinedLatentDiffusion
+  params:
+    model_config:
+      # --- 0. Pre-trained Components (Frozen) ---
+      # 必须指定训练好的 DiT 模型路径，它将被加载并冻结
+      ldm_ckpt_path: logs/latendiffusion/sdlogs/version_15/checkpoints/latendiffusion-689-0.1317.ckpt
+      
+      # 必须与 LDM 训练时的配置保持一致，用于计算 GNN 的输入维度
+      latent_size: 16       # GNN input spatial size
+      latent_channels: 4    # GNN input channels
+      scale_factor: 0.85    # 用于 VAE decode 时的缩放
+      
+      # --- 1. GNN Refiner 核心架构 ---
+      # Input Dim = 4 * 16 * 16 = 1024 + LPE_dim
+      gnn_hidden: 512     # GAT 隐藏层维度
+      gnn_layers: 3      # GNN 层数，
+      gnn_heads: 8          # GATv2 的多头注意力数量
+      mask_prob: 0.3          # 随机 Mask 掉的节点比例，迫使 GNN 学会抄邻居
+      # --- 2. 辅助特征维度 ---
+      lpe_dim: 8            # 必须与数据预处理中的 LPE 维度一致
+      
+      
+      # --- 4. 优化器配置 ---
+      lr: 1.0e-4            # GNN 的学习率，通常比 DiT 略大一点或持平 bounded to [0,1] usually
+
+dataset:
+  useGraphLoader: true
+  num_workers: 1
+  batch_size: 1 # Latents are smaller, can increase batch size maybe
+  dataset_config:
+    target: dataset.pyg_wholegraph_dataset.WholeGraphDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize.pt
+  test_dataset_config:
+    target: dataset.pyg_wholegraph_dataset.WholeGraphDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_test.pt
+  val_dataset_config:
+    target: dataset.pyg_wholegraph_dataset.WholeGraphDataset
+    params:
+      datasetpath: datas/garment_graph_dataset__scalesize_val.pt
+      
+trainer:
+  max_epochs: 100
+  accelerator: "gpu"
+  devices: 1
+  precision: 16-mixed
+  log_every_n_steps: 10
+  gradient_clip_val: 1.0
+  accumulate_grad_batches: 1
+
+logger:
+  target: pytorch_lightning.loggers.tensorboard.TensorBoardLogger
+  params:
+    save_dir: logs/latengnnrefine
+    name: Gatlogs
