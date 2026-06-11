@@ -38,6 +38,7 @@ Desktop.ini
 
 ## Project data & artifacts (adjust if you need to track data)
 datas/
+Raw_datas/
 experience/
 
 ## Model weights and exports
