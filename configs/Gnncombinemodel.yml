@@ -14,7 +14,7 @@ model:
 dataset:
   num_workers: 0
   batch_size: 1  
-  useGraphLoader: True # 关键：开启 GDataLoader
+  useGraphLoader: True # ：开启 GDataLoader
   dataset_config:
     target: dataset.pyg_wholegraph_dataset.WholeGraphDataset
     params:

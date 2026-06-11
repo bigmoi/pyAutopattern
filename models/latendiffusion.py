@@ -272,7 +272,7 @@ class LatentDiffusion(pl.LightningModule):
         LPE = batch["LPE"]
         cond_struct = batch["cond_struct"]
         
-        processed_img = raw_image * 2.0 - 1.0
+        processed_img = raw_image * 2.0 - 1.0 # 预处理到 [-1, 1]，假设 VAE 训练时也是这个范围
         # 1. Encode to Latent
         with torch.no_grad():
             z = self.encode_first_stage(processed_img, batch)

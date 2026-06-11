@@ -257,7 +257,7 @@ class RefinedLatentDiffusion(pl.LightningModule):
             else:
                 noise_pred = self.ldm.model(z, t_batch, cond_emb)
 
-            # Step: 得到当前预测的 x0 (z_pred_x0)
+            # Step: 得到当前预测的 xt-1 (z_pred_x0)
             step_output = self.ldm.val_scheduler.step(noise_pred, t, z)
             z_prev = step_output.prev_sample
             z_pred_x0 = step_output.pred_original_sample 
